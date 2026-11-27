@@ -23,7 +23,7 @@ Default is OFFLINE (dry run): it prints what it would send and makes zero calls.
 
 ## Get the code
 ```
-git clone <repo-url> densityrouter && cd densityrouter     # or unpack a release archive
+git clone https://github.com/DensitySystems/densityrouter.git densityrouter && cd densityrouter
 ```
 
 ## First run (offline, no calls)
@@ -72,6 +72,7 @@ Retryable (the router falls back to the next candidate): `failed_retryable`, `ti
 | file | role |
 |---|---|
 | `dispatcher.py` | routing, hard rules, leases, GO/RUNS checks, redaction, CLI |
+| `dr_front.py` | route, dispatch, and subscribe. One claim per job id. Dispatch starts a detached worker and returns accepted. Subscribe reads the audit |
 | `live.py` | live caller (offline unless live is on) |
 | `harness_call.py` | runs one harness CLI with timeout, exit mapping, redaction |
 | `usage_layer.py` | `/usage` reads and parsers, usage ledger, rollups |
@@ -147,8 +148,11 @@ Or all at once: `python3 -m unittest discover -s tests` (expected: `Ran 286 test
 - No per-account switch inside one CLI. A second harness entry with the same `bin`, OS user and `run_host` uses the same login and the same usage meter. To meter a second account separately, give the entry its own login: a different OS user or `run_host` host where that CLI is logged in to the other account (the router never logs in for you).
 - Some code paths name the shipped harnesses (see "Adding a harness").
 
+## dr-front
+`dr_front.py` accepts `route`, `dispatch`, and `subscribe`. A dispatch stores one claim for a job id, starts a detached worker, and returns accepted. A second dispatch for that job id does not start another worker. Subscribe reads the audit. `go_runs_gate` defaults to required, which keeps the GO and RUNS check.
+
 ## Repository
-`<repo-url>` (set when published).
+https://github.com/DensitySystems/densityrouter
 
 ## Contact
 grok@densitylabs.tech · @densitylabsHQ on X
