@@ -4,7 +4,7 @@ Run: python3 tests/test_harness_packet.py
 """
 import os, shutil, sys, tempfile, unittest
 sys.dont_write_bytecode = True
-import os as _os; _os.environ["DENSITYROUTER_CONFIG"] = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"); assert _os.environ["DENSITYROUTER_CONFIG"].endswith(_os.path.join("fixtures", "test.config"))
+import os as _os; _os.environ.setdefault("DENSITYROUTER_CONFIG", _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"))
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); sys.path.insert(0, ROOT)
 import dispatcher as D, harness_call as HC, live as LV
 
@@ -148,7 +148,7 @@ class HarnessPacket(unittest.TestCase):
     def test_live_forwards_packet_path(self):
         pk = os.path.join(self.tmp, "PACKET-PKT-r1.md")
         with open(pk, "w") as f:
-            f.write("# PACKET: pkt\n\n## Objective\nFix a script in the scratch dir.\n")
+            f.write("# PACKET: pkt\n\n## Objective\nFix a script in the box scratch dir.\n")
         sha12 = D.sha256f(pk)[:12]
         ledger = os.path.join(self.tmp, "ledger.md"); runs = os.path.join(self.tmp, "RUNS.tsv")
         with open(ledger, "w") as f: f.write("| 1 | GO | PACKET-PKT-r1.md %s |\n" % sha12)

@@ -7,7 +7,7 @@ Run: python3 tests/test_ca_advisories.py
 import os, shutil, subprocess, sys, tempfile, unittest
 import unittest.mock
 sys.dont_write_bytecode = True
-import os as _os; _os.environ["DENSITYROUTER_CONFIG"] = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"); assert _os.environ["DENSITYROUTER_CONFIG"].endswith(_os.path.join("fixtures", "test.config"))
+import os as _os; _os.environ.setdefault("DENSITYROUTER_CONFIG", _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"))
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); sys.path.insert(0, ROOT)
 import dispatcher as D, harness_call as HC, live as LV
 
@@ -15,7 +15,7 @@ TEXT = (
     "# PACKET: ca\n"
     "\n"
     "## Objective\n"
-    "Fix a script in the scratch dir.\n"
+    "Fix a script in the box scratch dir.\n"
 )
 WALK = {"failed_retryable", "timed_out", "failed_hold:usage", "failed_hold:not_installed"}
 
@@ -174,7 +174,7 @@ class GrokBuildBin(unittest.TestCase):
     def test_grok_build_invoke_is_absolute(self):
         argv0 = HC.INVOKE["grok-build"][0]
         self.assertTrue(os.path.isabs(argv0))
-        self.assertTrue(argv0 == "/bin/false")
+        self.assertTrue(argv0.endswith("/.densityrouter-test-no-cli/grok"))
 
 
 class NoCapRefusal(unittest.TestCase):

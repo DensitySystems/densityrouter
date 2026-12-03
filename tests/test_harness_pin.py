@@ -4,13 +4,13 @@ Run: python3 tests/test_harness_pin.py
 """
 import hashlib, json, os, shutil, sys, tempfile, unittest
 sys.dont_write_bytecode = True
-import os as _os; _os.environ["DENSITYROUTER_CONFIG"] = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"); assert _os.environ["DENSITYROUTER_CONFIG"].endswith(_os.path.join("fixtures", "test.config"))
+import os as _os; _os.environ.setdefault("DENSITYROUTER_CONFIG", _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"))
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); sys.path.insert(0, ROOT)
 import dispatcher as D, harness_call as HC, live as LV
 
 RESEARCH = (
     "Objective: Research the queue notes.\n"
-    "Placement: local\n"
+    "Placement: box\n"
 )
 LAN = (
     "Objective: Research the queue notes.\n"
@@ -68,7 +68,7 @@ class HarnessPin(unittest.TestCase):
         # Research ranks agy-gemini first; cursor is ranked and is not the balancer choice.
         text = (
             "Objective: Research the queue notes.\n"
-            "Placement: local\n"
+            "Placement: box\n"
         )
         rc, out, path = self._go(text, "PACKET-PIN-RESEARCH.md", pin="cursor")
         row = next(r for r in out["route"]["ranked"] if r["harness"] == "cursor")
@@ -95,7 +95,7 @@ class HarnessPin(unittest.TestCase):
         caps = self._caps(); caps["cursor"]["enabled"] = False
         text = (
             "Objective: Research the queue notes.\n"
-            "Placement: local\n"
+            "Placement: box\n"
         )
         rc, out, path = self._go(text, "PACKET-PIN-RESEARCH.md", caps=caps, pin="cursor")
         self.assertNotIn("cursor", [h for h, _why in out["route"]["skipped"]])
@@ -113,7 +113,7 @@ class HarnessPin(unittest.TestCase):
         caps["cursor"]["daily_cap"] = 2; caps["cursor"]["used_today"] = 2
         text = (
             "Objective: Research the queue notes.\n"
-            "Placement: local\n"
+            "Placement: box\n"
         )
         rc, out, path = self._go(text, "PACKET-PIN-RESEARCH.md", caps=caps, pin="cursor")
         self.assertNotIn("cursor", [h for h, _why in out["route"]["skipped"]])
@@ -147,7 +147,7 @@ class HarnessPin(unittest.TestCase):
         rc1, out1, _ = self._go(RESEARCH, "PACKET-PIN-RESEARCH.md", pin=None)
         rc2, out2, _ = self._go(RESEARCH, "PACKET-PIN-RESEARCH.md", omit_pin=True)
         self.assertEqual(rc1, rc2)
-        def _strip(o):  # metering timestamps differ per run
+        def _strip(o):  # router build 8: metering timestamps differ per run
             o = json.loads(json.dumps(o))
             for u in o.get("usage", []): u.pop("t_start", None); u.pop("t_end", None)
             return o

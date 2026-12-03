@@ -1,7 +1,7 @@
-"""Cursor invoke path: absolute cursor-agent, -p text mode, report-only agent guard."""
+"""Cursor invoke path (ROUTER-CURSOR-INVOKE r1): absolute cursor-agent, -p text mode, report-only agent guard."""
 import os, sys, tempfile, unittest
 sys.dont_write_bytecode = True
-import os as _os; _os.environ["DENSITYROUTER_CONFIG"] = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"); assert _os.environ["DENSITYROUTER_CONFIG"].endswith(_os.path.join("fixtures", "test.config"))
+import os as _os; _os.environ.setdefault("DENSITYROUTER_CONFIG", _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness_call as HC
 
@@ -11,7 +11,7 @@ class CursorInvoke(unittest.TestCase):
         self.pkt = os.path.join(self.tmp, "p.md"); open(self.pkt, "w").write("echo CURSOR-MARKER-1")
     def test_argv_absolute_print_text(self):
         a = HC.build_argv("cursor", "hi")
-        self.assertTrue(os.path.isabs(a[0])); self.assertEqual(a[0], "/bin/false")  # the test config points every CLI at /bin/false
+        self.assertTrue(os.path.isabs(a[0])); self.assertEqual(os.path.basename(a[0]), "cursor-agent")
         self.assertEqual(a[1:], ["-p", "--trust", "--output-format", "text", "--", "hi"]); self.assertIsNone(HC.forbidden(a))
         for bad in ("--force", "--yolo", "--mode"): self.assertNotIn(bad, a)
     def test_guard_ok_grok(self):

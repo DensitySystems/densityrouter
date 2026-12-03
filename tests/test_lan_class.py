@@ -1,7 +1,7 @@
 """Phase 1B r2: LAN is declared fields and the Objective line only. Stdlib unittest."""
 import os, shutil, sys, tempfile, unittest
 sys.dont_write_bytecode = True
-import os as _os; _os.environ["DENSITYROUTER_CONFIG"] = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"); assert _os.environ["DENSITYROUTER_CONFIG"].endswith(_os.path.join("fixtures", "test.config"))
+import os as _os; _os.environ.setdefault("DENSITYROUTER_CONFIG", _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"))
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); sys.path.insert(0, ROOT)
 import dispatcher as D
 CAP = D.load(os.path.join(ROOT, "capability-map.json")); CAPS = D.load(os.path.join(ROOT, "caps.json"))
@@ -93,10 +93,10 @@ class LanClass(unittest.TestCase):
         self.assertTrue(D.is_lan("Host: lan host\n"))
         self.assertTrue(D.is_lan("- Placement: On the LAN\n"))
 
-    def test_placement_none_na_local_is_not_lan(self):
-        for line in ("Placement: none", "Placement: n/a", "Placement: local",
-                     "Placement: None. No listener.", "Placement: N/A", "Placement: LOCAL",
-                     "Network placement: none", "Hosts: none", "Hosts: n/a", "Hosts: local",
+    def test_placement_none_na_box_is_not_lan(self):
+        for line in ("Placement: none", "Placement: n/a", "Placement: box",
+                     "Placement: None. No listener.", "Placement: N/A", "Placement: BOX",
+                     "Network placement: none", "Hosts: none", "Hosts: n/a", "Hosts: box",
                      "Host: N/A, local only"):
             self.assertFalse(D.is_lan(line + "\nLAN host\nrack-a\n"), line)
 
@@ -121,7 +121,7 @@ class LanClass(unittest.TestCase):
         self.assertFalse(D.is_lan(text))
 
     def test_non_lan_research_still_scores_by_ability(self):
-        text = "Objective: research the packet literature.\nPlacement: local\n"
+        text = "Objective: research the packet literature.\nPlacement: box\n"
         r = D.route(text, CAP, CAPS)
         self.assertFalse(r["lan"])
         self.assertEqual(r["task_type"], "research")
@@ -157,7 +157,7 @@ class LanClass(unittest.TestCase):
         self.assertFalse(D.is_lan("Hosts: router\n"))
         self.assertFalse(D.is_lan("Hosts: none\n"))
         self.assertFalse(D.is_lan("Hosts: n/a\n"))
-        self.assertFalse(D.is_lan("Hosts: local\n"))
+        self.assertFalse(D.is_lan("Hosts: box\n"))
         self.assertFalse(D.is_lan("Hosts: switch\n"))
         self.assertFalse(D.is_lan("Hosts: firewall\n"))
         self.assertFalse(D.is_lan("Hosts: homelab\n"))

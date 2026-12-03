@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Router usage layer. Stdlib only.
+"""Router usage layer (GATE-LOG l289, l290; owner t1050u/t1051u/t1052u, t1065u-t1070u). Stdlib only.
 
 PRIMARY: each CLI's own usage readout is read before and at the end of every request.
   grok-build  interactive `grok` -> `/usage` (Usage limit tab): "Weekly limit (<plan>) .. N%" (used) and "Resets: <Mon> <d>, HH:MM" (local).
@@ -10,13 +10,13 @@ PRIMARY: each CLI's own usage readout is read before and at the end of every req
 The interactive commands are driven through a stdlib pty (no installs, no keystrokes beyond the slash command, Esc, then SIGTERM).
 FALLBACK per request: tokens the CLI prints (cursor json `usage`; grok `grok usage <session>`); anything not printed is "unknown".
 Ledger: one JSON row per request: ts, request_id, bot_id, harness, model, tokens, pre, post, delta, parse_ok, flagged.
-Rollups: daily and weekly per pool. Pools are separate (no shared pool): one per config harness plus config log_only_pools.
-Alerts at 75% and 90% used only write a log line (usage-alerts.log). No throttle in this build (not yet; "We haven't entered
-the throttle phase yet"): THROTTLE_PCT stays None and nothing blocks or slows a request.
-exact per-request usage = CLI-printed request tokens; each row also logs pool pre/post; batch_match compares the
+Rollups: daily and weekly per pool. Pools are separate (no shared pool, t1065u-t1070u): one per config harness plus config log_only_pools.
+Alerts at 75% and 90% used only write a log line (usage-alerts.log). THROTTLE_PCT stays None.
+A yellow or orange zone writes a separate line and does not block. A red skip is the router's, per pool, and this layer does not sleep.
+l292 (reviewer): exact per-request usage = CLI-printed request tokens; each row also logs pool pre/post; batch_match compares the
 cumulative pool delta with summed printed tokens; AGY (no printed tokens) logs the per-request % delta marked coarse. No estimates.
 """
-import fcntl, json, os, re, select, signal, struct, subprocess, sys, termios, time, pty, uuid
+import contextvars, fcntl, json, os, re, select, signal, struct, subprocess, sys, termios, threading, time, pty, uuid
 from datetime import datetime, timedelta
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -24,7 +24,7 @@ sys.path.insert(0, HERE)
 
 UNKNOWN = "unknown"
 ALERT_PCTS = (75.0, 90.0)
-THROTTLE_PCT = None          # no throttle phase yet; unused. Only the owner sets a number.
+THROTTLE_PCT = None          # stays None. A red-zone skip is per pool in the router. This constant does not sleep or block.
 import drconfig as C
 # separate pools; routed=False means logging only (log_only_pools). All from densityrouter.config.
 POOLS = {**{p: {"routed": False, "reader": None} for p in (C.load().get("log_only_pools") or {})},
@@ -92,7 +92,7 @@ def reap_cwd(cwd, since, sig=signal.SIGTERM, proc="/proc", keep=None):
 TUI_NOISE = re.compile(r"[\u2800-\u28ff\u2500-\u259f\u00b7\u2026]")  # braille spinner, box drawing, blocks
 
 def clean_tui_reply(text, prompt=None):
-    """Fallback plain reply text from a grok TUI screen. Drops everything up to the echoed
+    """(f) l301 fallback (r3 follow-up 1): plain reply text from a grok TUI screen. Drops everything up to the echoed
     prompt's last line, the 'Worked for' footer, spinner/box/bar glyphs and blank lines. Keeps every number (1-2 digit
     ones included) and the line breaks; only runs of spaces inside a line are collapsed."""
     t = (text or "").replace("\r", "")
@@ -111,7 +111,7 @@ def screen_text(raw):
     return ANSI.sub(b"", raw).replace(b"\r", b"").decode("utf-8", "replace")
 
 class ReaderCancel:
-    """handle a usage reader registers its child in; kill() at the 45 s limit kills it (process group)."""
+    """(r3 follow-up 3) handle a usage reader registers its child in; kill() at the 45 s limit kills it (process group)."""
     def __init__(self):
         import threading
         self.ev = threading.Event(); self.pids = []; self.killed = []
@@ -176,7 +176,7 @@ def pty_capture(argv, keys, cwd=None, boot_s=9.0, after_s=10.0, rows=50, cols=20
             os.write(fd, b"\x1b"); pump(0.5)
             raise TrustPromptRefused("CLI asked to trust %s; not answered" % (cwd or os.getcwd()))
         os.write(fd, keys.encode()); pump(2.0)
-        if TRUST_RE.search(screen_text(bytes(buf))):  # a late-rendered trust prompt is re-checked before Enter
+        if TRUST_RE.search(screen_text(bytes(buf))):  # l298 / CA r2 advice: a late-rendered trust prompt is re-checked before Enter
             os.write(fd, b"\x1b"); pump(0.5)
             raise TrustPromptRefused("CLI asked to trust %s after keys; Enter not sent" % (cwd or os.getcwd()))
         os.write(fd, b"\r"); pump(after_s); os.write(fd, b"\x1b"); pump(1.0)
@@ -227,7 +227,7 @@ def _date_reset(mon, day, now):
 def _num(x): return int(x.replace(",", ""))
 
 def parse_grok_session(text):
-    """grok /usage 'Usage limit' tab, 'Session usage (since start or last resume): Input tokens: N (C cached)
+    """grok /usage 'Usage limit' tab, l293 / t1054u: 'Session usage (since start or last resume): Input tokens: N (C cached)
     Output N (R reasoning) Total N Model calls: N . API time: Xs Cost: $D'. 'no model calls yet' is a printed zero.
     Returns {} when the block is not on screen (unknown, never 0)."""
     t = re.sub(r"\s+", " ", text)
@@ -290,36 +290,64 @@ PARSERS = {h: _PARSER_FUNCS[_usage(h)["parser"]] for h in _USAGE_H}
 PRIMARY = {h: _usage(h).get("primary") for h in _USAGE_H}
 SOURCE = {h: _usage(h).get("source") for h in _USAGE_H}
 
+def _usage_view(h):
+    """Parser for h from the current config. A harness added after import is visible here."""
+    spec = _usage(h)
+    name = spec.get("parser") if isinstance(spec, dict) else None
+    fn = _PARSER_FUNCS.get(name) if isinstance(name, str) else None
+    if fn is not None:
+        return {"fn": fn, "primary": spec.get("primary"), "source": spec.get("source"),
+                "parser": name, "tz": spec.get("reset_tz_source")}
+    if h in PARSERS:
+        parser = "grok" if h == "grok-build" else "cursor" if h == "cursor" else "agy" if h == "agy-gemini" else None
+        return {"fn": PARSERS[h], "primary": PRIMARY.get(h), "source": SOURCE.get(h),
+                "parser": parser, "tz": RESET_TZ_SOURCE.get(h)}
+    return None
+
+def _bin_of(h):
+    """Bin from the current config. harness_call.BINS is fixed at import."""
+    import harness_call as HC
+    return HC._bin_for(h)
+
 # /usage readers run in a scratch dir each CLI already trusts (config harnesses.<h>.usage.reader_cwd); no trust or config change
 READER_CWD = {h: C.expand(_usage(h)["reader_cwd"]) for h in _USAGE_H if _usage(h).get("reader_cwd")}
 
 def reader_cwd(h, cwd=None):
     if cwd: return cwd
     d = READER_CWD.get(h)
+    if not d:
+        raw = _usage(h).get("reader_cwd")
+        d = C.expand(raw) if raw else None
     return d if d and os.path.isdir(d) else None
 
 def read_usage(h, capture=None, now=None, cwd=None, cancel=None):
     """One usage reading for harness h from its own CLI. Never invents numbers."""
     now = now or datetime.now().astimezone()
-    cwd = reader_cwd(h, cwd)
-    if h not in PARSERS:
+    view = _usage_view(h)
+    if view is None:
         return {"harness": h, "source": "none: no CLI on router host", "read_at": now.isoformat(), "parse_ok": False,
                 "state": UNKNOWN, "pools": {}, "primary": None}
+    binp = _bin_of(h)
+    if capture is None and not binp:
+        return {"harness": h, "source": view.get("source"), "read_at": now.isoformat(), "parse_ok": False,
+                "state": UNKNOWN, "pools": {}, "primary": None}
+    cwd = reader_cwd(h, cwd)
     capture = capture or (lambda argv, keys: pty_capture(argv, keys, cwd=cwd, cancel=cancel))
+    argv = C.wrap(h, [binp], tty=True) if binp else []
     try:
-        text = capture(C.wrap(h, [_bins()[h]], tty=True), "/usage")
+        text = capture(argv, "/usage")
     except Exception as e:  # a failed read is flagged, never 0
-        return {"harness": h, "source": SOURCE[h], "read_at": now.isoformat(), "parse_ok": False, "state": "read_error",
+        return {"harness": h, "source": view.get("source"), "read_at": now.isoformat(), "parse_ok": False, "state": "read_error",
                 "error": type(e).__name__, "pools": {}, "primary": None}
-    pools = PARSERS[h](text, now)
-    prim = PRIMARY[h]
-    ok = prim in pools and isinstance(pools[prim].get("remaining_pct"), (int, float))
-    # in/out/$ only grok's /usage prints (session block); cursor and agy print none -> unknown, never estimated.
-    sess = parse_grok_session(text) if h == "grok-build" else {}
-    r = {"harness": h, "source": SOURCE[h], "read_at": now.isoformat(), "parse_ok": ok,
+    pools = view["fn"](text, now)
+    prim = view.get("primary")
+    ok = prim in pools and isinstance((pools.get(prim) or {}).get("remaining_pct"), (int, float))
+    # l293: in/out/$ only grok's /usage prints (session block); cursor and agy print none -> unknown, never estimated.
+    sess = parse_grok_session(text) if view.get("parser") == "grok" else {}
+    r = {"harness": h, "source": view.get("source"), "read_at": now.isoformat(), "parse_ok": ok,
          "state": "read" if ok else "parse_failed", "pools": pools, "primary": prim if ok else None,
          "session": sess or None}
-    if not ok:  # diagnostics only (log-only): screen size and a short tail with emails masked
+    if not ok:  # diagnostics only (log-only, l300): screen size and a short tail with emails masked
         tail = re.sub(r"[\w.+-]+@[\w-]+(\.[\w-]+)+", "<email>", re.sub(r"[ \t]+", " ", (text or "")[-700:]))
         r["screen_len"] = len(text or ""); r["screen_tail"] = tail
     return r
@@ -327,7 +355,7 @@ def read_usage(h, capture=None, now=None, cwd=None, cancel=None):
 # ---------- per-request token scrape (fallback) ----------
 TOKEN_KEYS = ("input", "output", "cached", "reasoning", "cost")
 
-TICKS_PER_USD = 1e10  # INFERRED from one matched pair (grok usage costUsdTicks 110452400 vs /usage Cost $0.0110); not printed by grok
+TICKS_PER_USD = 1e10  # l298: INFERRED from one matched pair (grok usage costUsdTicks 110452400 vs /usage Cost $0.0110); not printed by grok
 
 def ticks_cost(ticks):
     return {"usd_ticks": ticks, "usd": round(ticks / TICKS_PER_USD, 6), "scale": "1e10 ticks/$", "scale_flag": "INFERRED"}
@@ -358,7 +386,7 @@ def _iso_ts(v):
 GROK_SESSIONS = os.path.expanduser("~/.grok/sessions")
 
 def grok_session_reply(session_id, cwd, root=None):
-    """the clean grok-build reply = the last assistant message after the last user turn in the CLI's own
+    """(f) l301: the clean grok-build reply = the last assistant message after the last user turn in the CLI's own
     chat_history.jsonl for the verified session id (read-only). None when absent; caller falls back to clean_tui_reply."""
     from urllib.parse import quote
     if not session_id or not cwd or not re.fullmatch(r"[0-9a-f-]{36}", session_id): return None
@@ -419,13 +447,20 @@ def _delta(pre, post):
             out[name] = {"used_pct": UNKNOWN}
     return out
 
+_METER_USER = contextvars.ContextVar("meter_user", default="")
+
 def append_row(row, path=None):
     p = ledger_path(path); os.makedirs(os.path.dirname(p), exist_ok=True)
     with open(p, "a", encoding="utf-8") as f: f.write(json.dumps(row, sort_keys=True) + "\n")
+    try:
+        import meter_ledger as M
+        M.note_usage(row, p, user=_METER_USER.get() or None)
+    except Exception:
+        pass
     return p
 
-def run_request(h, prompt, bot_id, request_id=None, reader=None, runner=None, token_extra=None, ledger=None, critical=True, cwd=None):  # critical is recorded only; nothing is throttled
-    """Pinned request with pre/post usage readings and one ledger row. Fully scripted; no routing or fallback."""
+def run_request(h, prompt, bot_id, request_id=None, reader=None, runner=None, token_extra=None, ledger=None, critical=True, cwd=None):  # critical is recorded only; nothing is throttled (t1075u)
+    """Pinned request with pre/post usage readings and one ledger row. Fully scripted; no routing walk."""
     request_id = request_id or uuid.uuid4().hex[:16]
     reader = reader or (lambda x: read_usage(x, cwd=cwd))
     pre = reader(h)
@@ -457,16 +492,24 @@ def primary_slot(reading):
 
 RESET_TZ_SOURCE = {h: _usage(h).get("reset_tz_source") for h in _USAGE_H}  # where each CLI's reset comes from (config)
 
+def _reset_meta(h):
+    """Primary meter and the config's note on where its reset is printed."""
+    if h in PRIMARY:
+        return PRIMARY.get(h), (lambda default=None: RESET_TZ_SOURCE.get(h) if default is None else RESET_TZ_SOURCE.get(h, default))
+    view = _usage_view(h) or {}
+    tz = view.get("tz")
+    return view.get("primary"), (lambda default=None, tz=tz: tz if default is None or tz is not None else default)
+
 def reset_of(reading, h):
     """Parsed reset of the primary meter as ISO with its source zone; unknown when the CLI prints none (never declared)."""
-    prim = PRIMARY.get(h)
+    prim, tz_of = _reset_meta(h)
     at = ((reading.get("pools") or {}).get(prim) or {}).get("reset_at", UNKNOWN) if isinstance(reading, dict) else UNKNOWN
     if not isinstance(at, str) or not at or at == UNKNOWN:
-        return {"at": UNKNOWN, "tz_source": RESET_TZ_SOURCE.get(h, "not printed"), "meter": prim}
-    if len(at) == 10:  # date-only reset is read as 00:00 UTC and flagged
-        return {"at": at + "T00:00:00+00:00", "precision": "date-only", "date_printed": at, "assumed": "00:00 UTC",
-                "tz_source": RESET_TZ_SOURCE.get(h), "utc_offset": "+00:00", "meter": prim}
-    return {"at": at, "precision": "minute", "tz_source": RESET_TZ_SOURCE.get(h), "utc_offset": at[-6:], "meter": prim}
+        return {"at": UNKNOWN, "tz_source": tz_of("not printed"), "meter": prim}
+    if len(at) == 10:  # l298: date-only reset is read as 00:00 UTC and flagged
+        return {"at": at + "T00:00:00+00:00", "precision": "date-only", "date_printed": at, "assumed": "00:00 UTC (l298)",
+                "tz_source": tz_of(), "utc_offset": "+00:00", "meter": prim}
+    return {"at": at, "precision": "minute", "tz_source": tz_of(), "utc_offset": at[-6:], "meter": prim}
 
 def latest_reset(h, path=None):
     """(found, reset_iso_or_unknown) from the newest parsed ledger row for h; (False, None) when no CLI read exists."""
@@ -474,6 +517,64 @@ def latest_reset(h, path=None):
         if r.get("harness") == h and r.get("parse_ok") and isinstance(r.get("reset"), dict):
             return True, r["reset"].get("at", UNKNOWN)
     return False, None
+
+def allowance_meter(h, name):
+    """True when this pool key is an allowance percent. Cursor on_demand dollars are not.
+    The parser decides. A harness copied from grok, cursor, or agy follows that family."""
+    parser = _usage(h).get("parser")
+    if parser not in _PARSER_FUNCS:
+        parser = {"grok-build": "grok", "cursor": "cursor", "agy-gemini": "agy"}.get(h)
+    if parser == "grok":
+        return name == "weekly"
+    if parser == "cursor":
+        return name in ("included", "auto", "api")
+    if parser == "agy":
+        return name in ("weekly", "five_hour") or (isinstance(name, str) and (name.endswith(".weekly") or name.endswith(".five_hour")))
+    return False
+
+def tightest_allowance_percent(h, reading):
+    """Smallest allowance remaining_pct on this reading, or None. Not divided by 100."""
+    if not isinstance(reading, dict):
+        return None
+    pools = reading.get("pools")
+    if not isinstance(pools, dict):
+        return None
+    vals = []
+    for name, meter in pools.items():
+        if not allowance_meter(h, name) or not isinstance(meter, dict):
+            continue
+        pct = meter.get("remaining_pct")
+        if isinstance(pct, bool) or not isinstance(pct, (int, float)):
+            continue
+        vals.append(float(pct))
+    if not vals:
+        return None
+    return min(vals)
+
+def tightest_allowance_fraction(h, reading):
+    """Smallest allowance remaining as a fraction of 1, or None when this reading has none."""
+    pct = tightest_allowance_percent(h, reading)
+    if pct is None:
+        return None
+    return pct / 100.0
+
+def latest_allowance_percent(h, path=None):
+    """Tightest allowance remaining_pct on the newest parsed ledger reading for h, or None."""
+    for row in reversed(read_ledger(path)):
+        if row.get("harness") != h and row.get("pool") != h:
+            continue
+        for key in ("post", "pre"):
+            pct = tightest_allowance_percent(h, row.get(key))
+            if pct is not None:
+                return pct
+    return None
+
+def latest_allowance_fraction(h, path=None):
+    """Tightest allowance fraction on the newest parsed ledger reading for h, or None."""
+    pct = latest_allowance_percent(h, path)
+    if pct is None:
+        return None
+    return pct / 100.0
 
 def reply_digest(text):
     import hashlib
@@ -490,7 +591,7 @@ def make_row(request_id, bot_id, h, model, rc, t0, t1, tokens, pre, post, critic
     parse_ok = bool(pre.get("parse_ok") and post.get("parse_ok"))
     delta = _delta(pre, post) if parse_ok else UNKNOWN
     sd = session_delta(pre, post)
-    if isinstance(sd.get("input"), int) and isinstance(sd.get("output"), int):  # /usage in/out/$ delta is the exact usage
+    if isinstance(sd.get("input"), int) and isinstance(sd.get("output"), int):  # l293: /usage in/out/$ delta is the exact usage
         tokens = dict(tokens or {}, usage_screen_delta=sd)
         total = sd["input"] + sd["output"]
     else:
@@ -513,7 +614,7 @@ def make_row(request_id, bot_id, h, model, rc, t0, t1, tokens, pre, post, critic
             "critical": critical, "reply": reply_digest(out)}
 
 def batch_match(rows, pool, tokens_per_pct=None):
-    """Batch match: cumulative pool delta (first pre -> last post, primary meter) vs summed printed tokens.
+    """l292 batch match: cumulative pool delta (first pre -> last post, primary meter) vs summed printed tokens.
     tokens_per_pct is the pool size in tokens per 1% and is never printed by any CLI: it must be declared (by the owner);
     without it the result is unknown, not a guess. Flagged when |gap| > one reporting step."""
     rs = [r for r in rows if r.get("pool") == pool and r.get("parse_ok")]
@@ -526,20 +627,20 @@ def batch_match(rows, pool, tokens_per_pct=None):
     out = {"pool": pool, "rows": len(rs), "cum_delta_pct": cum, "printed_tokens": tok, "step_pct": step}
     if tok == UNKNOWN:
         return dict(out, status="coarse", reason="tokens not printed: % delta only", flagged=None)
-    if cum == UNKNOWN or not tokens_per_pct:  # pool size stays UNKNOWN; the check is coarse (% delta only)
-        return dict(out, status="coarse", pool_size=UNKNOWN, reason="pool size UNKNOWN: % delta only, no conversion, no estimate", flagged=None)
+    if cum == UNKNOWN or not tokens_per_pct:  # l298: pool size stays UNKNOWN; the check is coarse (% delta only)
+        return dict(out, status="coarse", pool_size=UNKNOWN, reason="pool size UNKNOWN (l298): % delta only, no conversion, no estimate", flagged=None)
     expect = tok / float(tokens_per_pct)
     gap = round(cum - expect, 4)
     bad = abs(gap) > step
     return dict(out, status="mismatch" if bad else "match", expected_pct=round(expect, 4), gap_pct=gap,
                 flagged=("gap %.4f%% > step %.2f%%" % (abs(gap), step)) if bad else None)
 
-# ---------- persistent grok session ----------
+# ---------- persistent grok session (l298) ----------
 class SessionDied(RuntimeError):
     pass
 
 class GrokSession:
-    """One interactive grok TUI kept open for router requests: /usage before, the request, /usage after, all in
+    """One interactive grok TUI kept open for router requests (l298): /usage before, the request, /usage after, all in
     the same session, so the session in/out/$ delta is this request's. If it dies it is restarted and `restarts` goes up;
     a request that spans a restart is flagged not-exact (never 0). spawn is injectable for tests."""
     WORKED_RE = re.compile(r"Worked for \d")
@@ -592,7 +693,7 @@ class GrokSession:
         if TRUST_RE.search(screen_text(bytes(self.buf[mark:]))):  # re-checked right before Enter
             os.write(self.fd, b"\x1b"); raise TrustPromptRefused("trust prompt in grok session; Enter not sent")
         return mark
-    last_reading = None  # newest read_usage() result from this session (pre-read for the next request, non-blocking)
+    last_reading = None  # newest read_usage() result from this session (pre-read for the next request, l300 non-blocking)
     def capture_usage(self, argv=None, keys="/usage"):
         """read_usage capture: /usage in THIS session, screen text since the keys, then Esc."""
         self.ensure(); gen = self.restarts
@@ -618,11 +719,7 @@ class GrokSession:
         os.write(self.fd, b"\r")
         done = self.pump(timeout, until=lambda t: bool(self.WORKED_RE.search(t)), mark=mark)
         if not done and not self.alive(): raise SessionDied("grok session died during the request")
-        text = screen_text(bytes(self.buf[mark:]))
-        if not done:
-            self.fence()
-            return ("timeout", text)
-        return (0, text)
+        return (0 if done else "timeout"), screen_text(bytes(self.buf[mark:]))
     def fence(self):
         """(b) after a read timed out: kill this session so a late reader cannot type into the next job; it restarts on next use."""
         self.fenced = True; self.close()
@@ -649,27 +746,15 @@ def read_session_usage(sess, now=None):
     if r.get("parse_ok"): sess.last_reading = r   # (a) a failed read is logged, never saved or reused
     return r
 
-def session_timeout(h="grok-build"):
-    """Seconds for one grok session request: harness timeout_s, else the 60 s default."""
-    import harness_call as HC
-    return HC.HARNESS_TIMEOUT.get(h, HC.TIMEOUT)
-
-def grok_session_call(sess, prompt, timeout=None):
-    """One router request through the persistent session. A dead session is restarted once and the call flagged.
-
-    timeout None uses session_timeout(). A timeout fences the session (process-group kill).
-    """
-    if timeout is None: timeout = session_timeout()
+def grok_session_call(sess, prompt, timeout=600):
+    """One router request through the persistent session. A dead session is restarted once and the call flagged."""
     r0 = sess.restarts
     try:
         rc, text = sess.ensure().ask(prompt, timeout)
     except SessionDied:
         sess.start()
         rc, text = sess.ask(prompt, timeout)
-    if rc == "timeout":
-        try: sess.fence()
-        except Exception: pass
-    # a first start (restarts -1 -> 0) is not a restart; any later start inside this call is (flagged not-exact)
+    # a first start (restarts -1 -> 0) is not a restart; any later start inside this call is (l298: flag not-exact)
     return rc, text, sess.restarts > max(r0, 0)
 
 # ---------- rollups, alerts, throttle ----------
@@ -681,6 +766,309 @@ def read_ledger(path=None):
             try: rows.append(json.loads(line))
             except ValueError: rows.append({"event": "corrupt_row"})
     return rows
+
+def _number_or_none(v):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    return v
+
+def _reset_or_none(v):
+    if not isinstance(v, str) or not v or v == UNKNOWN:
+        return None
+    return v
+
+def _human_label(v):
+    """A config label worth showing. Placeholders that start with < are not a plan name."""
+    if not isinstance(v, str):
+        return None
+    text = v.strip()
+    if not text or text.startswith("<"):
+        return None
+    return text
+
+def _reading_with_meters(row):
+    """Post pools when they have meters, else pre. An empty failed post does not hide a good pre."""
+    if not isinstance(row, dict):
+        return None
+    for key in ("post", "pre"):
+        reading = row.get(key)
+        pools = reading.get("pools") if isinstance(reading, dict) else None
+        if isinstance(pools, dict) and pools:
+            return reading
+    return None
+
+def _stored_reading(reading):
+    """Ledger copy of one /usage read. The screen tail stays out of the row."""
+    if not isinstance(reading, dict):
+        return {"parse_ok": False, "state": UNKNOWN, "pools": {}, "primary": None}
+    keep = {}
+    for key in ("harness", "source", "read_at", "parse_ok", "state", "pools", "primary", "session"):
+        if key in reading and reading[key] is not None:
+            keep[key] = reading[key]
+    keep.setdefault("pools", {})
+    return keep
+
+TOKEN_SET = 1000
+
+def _plain_number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+def _known_tokens(row):
+    """Token total printed for one call. Unknown stays unknown."""
+    usage = row.get("request_usage") if isinstance(row.get("request_usage"), dict) else {}
+    total = usage.get("tokens")
+    if isinstance(total, int) and not isinstance(total, bool) and total >= 0:
+        return total
+    tokens = row.get("tokens") if isinstance(row.get("tokens"), dict) else {}
+    screen = tokens.get("usage_screen_delta") if isinstance(tokens.get("usage_screen_delta"), dict) else {}
+    left, right = screen.get("input"), screen.get("output")
+    if isinstance(left, int) and isinstance(right, int) and left >= 0 and right >= 0:
+        return left + right
+    printed = printed_total(tokens)
+    if printed != UNKNOWN and printed >= 0:
+        return printed
+    return None
+
+def _used_delta(row):
+    """Primary meter used-percent change for one call. None when the meter was not read."""
+    pre = row.get("pre") if isinstance(row.get("pre"), dict) else {}
+    post = row.get("post") if isinstance(row.get("post"), dict) else {}
+    prim = post.get("primary") if isinstance(post.get("primary"), str) and post.get("primary") else None
+    if prim is None and isinstance(pre.get("primary"), str):
+        prim = pre.get("primary")
+    if not prim:
+        return None
+    delta = row.get("delta")
+    if isinstance(delta, dict):
+        slot = delta.get(prim)
+        if isinstance(slot, dict):
+            change = _plain_number(slot.get("used_pct"))
+            if change is not None:
+                return change
+    before = pre.get("pools") if isinstance(pre.get("pools"), dict) else {}
+    after = post.get("pools") if isinstance(post.get("pools"), dict) else {}
+    a = before.get(prim) if isinstance(before.get(prim), dict) else {}
+    b = after.get(prim) if isinstance(after.get(prim), dict) else {}
+    start, end = _plain_number(a.get("used_pct")), _plain_number(b.get("used_pct"))
+    if start is None or end is None:
+        return None
+    return end - start
+
+def usage_per_token_set(rows, set_tokens=TOKEN_SET):
+    """Average plan usage percent per set of tokens.
+
+    One sample is a logged call with a known token total and a primary-meter
+    change that is not a reset. The average is the summed percent divided by
+    the summed tokens, scaled to one set. More readings make it steadier.
+    """
+    if not isinstance(set_tokens, int) or isinstance(set_tokens, bool) or set_tokens <= 0:
+        set_tokens = TOKEN_SET
+    samples = 0
+    tokens = 0
+    used = 0.0
+    for row in rows or []:
+        if not isinstance(row, dict) or row.get("event") == "usage_round" or row.get("parse_ok") is False:
+            continue
+        count = _known_tokens(row)
+        change = _used_delta(row)
+        if count is None or change is None or change < 0:
+            continue
+        samples += 1
+        tokens += count
+        used += change
+    pct_per_set = None
+    if samples and tokens > 0:
+        value = used / tokens * set_tokens
+        rounded = round(value, 6)
+        pct_per_set = rounded if rounded or value == 0 else float("%.4g" % value)
+    return {
+        "samples": samples,
+        "tokens": tokens,
+        "used_pct": round(used, 4) if samples else None,
+        "set_tokens": set_tokens,
+        "pct_per_set": pct_per_set,
+        "tokens_per_pct": int(round(tokens / used)) if samples and used > 0 else None,
+    }
+
+def _at_or_after(ts, since, slack_s=5):
+    """True when ts is at or after since. A few seconds of slack covers the meter stamp."""
+    if not since:
+        return True
+    if not isinstance(ts, str):
+        return False
+    try:
+        left = datetime.fromisoformat(ts)
+        right = datetime.fromisoformat(since)
+    except ValueError:
+        return ts >= since
+    if left.tzinfo is None or right.tzinfo is None:
+        return ts >= since
+    return left + timedelta(seconds=slack_s) >= right
+
+def known_tokens_burned(rows, since=None, match=None):
+    """Known tokens burned since a start time.
+
+    A row counts when its token total is known. Usage scrapes and unknown
+    totals stay out. match, when set, keeps only rows for one user.
+    """
+    total = 0
+    readings = 0
+    for row in rows or []:
+        if not isinstance(row, dict) or row.get("event") == "usage_round":
+            continue
+        if since and not _at_or_after(row.get("ts"), since):
+            continue
+        count = _known_tokens(row)
+        if count is None:
+            continue
+        if match is not None and not match(row):
+            continue
+        total += count
+        readings += 1
+    return {"tokens": total, "readings": readings}
+
+def _row_stamp(row):
+    """Sort key for the newest usage-log line. A missing time stays oldest."""
+    if not isinstance(row, dict):
+        return ""
+    raw = row.get("ts") if isinstance(row.get("ts"), str) else ""
+    if not raw:
+        for key in ("post", "pre"):
+            reading = row.get(key)
+            if isinstance(reading, dict) and isinstance(reading.get("read_at"), str):
+                raw = reading["read_at"]
+                break
+    raw = raw.strip() if isinstance(raw, str) else ""
+    if not raw:
+        return ""
+    try:
+        return datetime.fromisoformat(raw).isoformat()
+    except ValueError:
+        return raw
+
+def usage_board(ledger=None):
+    """One card per harness. Remaining and reset come from that harness's most recent log entry."""
+    config_error = None
+    try:
+        specs = C.harnesses()
+    except C.ConfigMissing as exc:
+        specs = {}
+        config_error = exc.msg
+    latest = {}
+    grouped = {}
+    for row in read_ledger(ledger):
+        if not isinstance(row, dict):
+            continue
+        name = row.get("harness")
+        if not isinstance(name, str) or not name:
+            continue
+        grouped.setdefault(name, []).append(row)
+        current = latest.get(name)
+        if current is None or _row_stamp(row) >= _row_stamp(current):
+            latest[name] = row
+    order = list(specs)
+    for name in latest:
+        if name not in order:
+            order.append(name)
+    cards = []
+    for name in order:
+        spec = specs.get(name) or {}
+        usage = spec.get("usage") if isinstance(spec.get("usage"), dict) else {}
+        row = latest.get(name) or {}
+        reading = _reading_with_meters(row)
+        pools = (reading or {}).get("pools") or {}
+        view = {} if config_error else (_usage_view(name) or {})
+        primary = view.get("primary") or (None if config_error else PRIMARY.get(name))
+        meters = []
+        plan = None
+        for meter_name, meter in pools.items():
+            if not isinstance(meter, dict):
+                continue
+            meter_plan = meter.get("plan") if isinstance(meter.get("plan"), str) and meter.get("plan").strip() else None
+            if plan is None and meter_plan:
+                plan = meter_plan.strip()
+            meters.append({
+                "name": meter_name,
+                "remaining_pct": _number_or_none(meter.get("remaining_pct")),
+                "used_pct": _number_or_none(meter.get("used_pct")),
+                "reset_at": _reset_or_none(meter.get("reset_at")),
+                "window": meter.get("window") if isinstance(meter.get("window"), str) else None,
+                "plan": meter_plan,
+                "primary": meter_name == primary,
+            })
+        meters.sort(key=lambda item: (not item["primary"], str(item["name"])))
+        attempt = latest.get(name) or {}
+        attempt_reading = attempt.get("post") if isinstance(attempt.get("post"), dict) else attempt.get("pre")
+        if not isinstance(attempt_reading, dict):
+            attempt_reading = {}
+        read_at = None
+        if isinstance(reading, dict) and isinstance(reading.get("read_at"), str):
+            read_at = reading["read_at"]
+        elif isinstance(row.get("ts"), str):
+            read_at = row["ts"]
+        cards.append({
+            "harness": name,
+            "pool": spec.get("pool") or row.get("pool") or name,
+            "route": bool(spec.get("route")),
+            "account": _human_label(spec.get("account")),
+            "subscription": plan or _human_label(spec.get("subscription")),
+            "parser": usage.get("parser") or view.get("parser"),
+            "primary": primary,
+            "meters": meters,
+            "read_at": read_at,
+            "state": reading.get("state") if isinstance(reading, dict) else None,
+            "parse_ok": bool(reading.get("parse_ok")) if isinstance(reading, dict) else False,
+            "has_reading": reading is not None,
+            "stale": False,
+            "attempt_ok": bool(attempt.get("parse_ok")) if attempt else False,
+            "attempt_state": attempt_reading.get("state"),
+            "token_cost": usage_per_token_set(grouped.get(name) or []),
+        })
+    return {"config_error": config_error, "harnesses": cards}
+
+_ROUND = threading.Lock()
+
+def record_usage_round(names=None, capture=None, ledger=None, now=None, meter_user=None):
+    """Read /usage for each parser harness and append one ledger row.
+
+    This does not send a prompt and does not write a usage snapshot. capture injects screen text in tests.
+    meter_user is stored on the metering ledger only.
+    """
+    if isinstance(capture, str):
+        text = capture
+        capture = lambda argv, keys, text=text: text
+    token = _METER_USER.set(meter_user if isinstance(meter_user, str) else "")
+    try:
+        return _record_usage_round(names, capture, ledger, now)
+    finally:
+        _METER_USER.reset(token)
+
+def _record_usage_round(names, capture, ledger, now):
+    with _ROUND:
+        if names is None:
+            names = [h for h in C.harnesses() if _usage_view(h)]
+        results = []
+        for h in names:
+            if _usage_view(h) is None:
+                continue
+            reading = read_usage(h, capture=capture, now=now)
+            stored = _stored_reading(reading)
+            row = {
+                "event": "usage_round",
+                "bot_id": "panel",
+                "harness": h,
+                "pool": C.harness(h).get("pool") or h,
+                "ts": reading.get("read_at") or (now or datetime.now().astimezone()).isoformat(),
+                "parse_ok": bool(reading.get("parse_ok")),
+                "pre": stored,
+                "post": stored,
+                "reset": reset_of(reading, h),
+            }
+            append_row(row, ledger)
+            results.append({"harness": h, "parse_ok": row["parse_ok"], "state": reading.get("state"), "reset": row["reset"]})
+        return results
 
 def _pool_used(rows, pool):
     """Latest parsed post reading (primary) for the pool, else unknown."""
@@ -708,6 +1096,17 @@ def alert_line(pool, used, log=None, now=None):
     with open(p, "a", encoding="utf-8") as f: f.write(line + "\n")
     return line
 
+def zone_alert_line(pool, zone, log=None, now=None):
+    """One yellow or orange line naming that pool and zone. Green, red, and unknown write nothing. No sleep."""
+    if zone not in ("yellow", "orange"):
+        return None
+    line = "%s ZONE pool=%s zone=%s" % ((now or datetime.now().astimezone()).isoformat(), pool, zone)
+    p = log or os.path.join(os.path.dirname(ledger_path()), "usage-alerts.log")
+    os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
+    with open(p, "a", encoding="utf-8") as f:
+        f.write(line + "\n")
+    return line
+
 def rollup(rows, period="daily", now=None):
     now = (now or datetime.now()).astimezone()
     start = now.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -731,11 +1130,11 @@ def rollup(rows, period="daily", now=None):
 
 def main(argv=None):
     import argparse
-    ap = argparse.ArgumentParser(description="router usage layer: read | run | rollup")
+    ap = argparse.ArgumentParser(description="router usage layer (l289/l290): read | run | rollup")
     sp = ap.add_subparsers(dest="cmd", required=True)
     r = sp.add_parser("read"); r.add_argument("harness")
     q = sp.add_parser("run"); q.add_argument("harness"); q.add_argument("--prompt", required=True); q.add_argument("--bot-id", required=True)
-    q.add_argument("--request-id"); q.add_argument("--ledger"); q.add_argument("--non-critical", action="store_true", help="recorded only; no throttle")
+    q.add_argument("--request-id"); q.add_argument("--ledger"); q.add_argument("--non-critical", action="store_true", help="recorded only; no throttle (t1075u)")
     u = sp.add_parser("rollup"); u.add_argument("--period", choices=["daily", "weekly"], default="daily"); u.add_argument("--ledger")
     x = ap.parse_args(argv)
     if x.cmd == "read": print(json.dumps(read_usage(x.harness), indent=1))

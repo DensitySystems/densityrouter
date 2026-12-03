@@ -1,8 +1,8 @@
-"""Tests: CA 1 async async-fake, CA 2 classifier, CA 3 capmap desktop-only,
+"""Packet FIX (7c0f9666e887) tests: CA 1 async async-fake, CA 2 classifier, CA 3 capmap desktop-only,
 CA N1 forbidden-arg parsing, CA N2 *.bak* corpus exclusion, CA LOW cap 2/2. Offline: local stubs only, no real dispatch."""
 import json, os, subprocess, sys, tempfile, time, unittest
 sys.dont_write_bytecode = True
-import os as _os; _os.environ["DENSITYROUTER_CONFIG"] = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"); assert _os.environ["DENSITYROUTER_CONFIG"].endswith(_os.path.join("fixtures", "test.config"))
+import os as _os; _os.environ.setdefault("DENSITYROUTER_CONFIG", _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"))
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); sys.path.insert(0, ROOT)
 import dispatcher as D, harness_call as HC
 CAP = D.load(os.path.join(ROOT, "capability-map.json")); CAPS = D.load(os.path.join(ROOT, "caps.json"))
@@ -61,7 +61,7 @@ class FIX(unittest.TestCase):
         self.assertEqual(HC.call("grok-build", [PY, "-c", "print('OK')"])["status"], "done")
     # L2 (r2): async-fake async output redaction
     def test_l2_asyncfake_receipt_redacted(self):
-        rc = os.path.join(self.tmp, "GB.md"); fake = "gh" + "p_" + "Z" * 20; tok = "Bearer " + "q" * 16; hx = "ab" * 16
+        rc = os.path.join(self.tmp, "GB.md"); fake = "ghp_" + "Z" * 20; tok = "Bearer " + "q" * 16; hx = "ab" * 16
         with open(rc, "w") as f: f.write(f"OK {fake} {tok} key={hx}\n")
         HC.submit_async("async-fake", "gbr", receipt=rc)
         d = HC.poll_async("gbr"); blob = json.dumps(d); print("\n  L2 async-fake:", d["status"], d.get("redaction_hits"), d.get("excerpt"))

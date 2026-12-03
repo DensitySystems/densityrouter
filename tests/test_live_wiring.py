@@ -1,9 +1,9 @@
-"""Live wiring: live caller behind DISPATCH_LIVE (default OFF). FAKE harness only:
+"""LIVE-WIRING r1 (d870b3168397): live caller behind DISPATCH_LIVE (default OFF). FAKE harness only:
 real harness_call.call is monkeypatched to fail loudly if touched. DISPATCH_LIVE=1 appears only in
 per-test env dicts passed to live.run(); os.environ is never set. Temp ledger/runs/state/KILL only."""
 import json, os, shutil, subprocess, sys, tempfile, unittest
 sys.dont_write_bytecode = True
-import os as _os; _os.environ["DENSITYROUTER_CONFIG"] = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"); assert _os.environ["DENSITYROUTER_CONFIG"].endswith(_os.path.join("fixtures", "test.config"))
+import os as _os; _os.environ.setdefault("DENSITYROUTER_CONFIG", _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"))
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); sys.path.insert(0, ROOT)
 import dispatcher as D, live as LV, harness_call as H
 ON = {"DISPATCH_LIVE": "1"}
@@ -17,7 +17,7 @@ class Live(unittest.TestCase):
         os.environ["DISPATCH_STATE"] = os.path.join(self.t, "state")
         self.pk = os.path.join(self.t, "PACKET-WIRE-FAKE-r1.md")
         with open(self.pk, "w") as f:
-            f.write("# PACKET: fake\n\n## Objective\nFix a script in the scratch dir.\n")
+            f.write("# PACKET: fake\n\n## Objective\nFix a script in the box scratch dir.\n")
         s12 = D.sha256f(self.pk)[:12]
         self.ledger = os.path.join(self.t, "ledger.md"); self.runs = os.path.join(self.t, "RUNS.tsv")
         with open(self.ledger, "w") as f: f.write(f"| 1 | GO | PACKET-WIRE-FAKE-r1.md {s12} |\n")
@@ -78,7 +78,7 @@ class Live(unittest.TestCase):
     def test_refused_result_not_done(self):
         def capped(h, job=None, **k): self.calls.append(h); return {"harness": h, "status": "REFUSED", "reason": "forbidden flag"}
         rc, out = self.go(ON, call_fn=capped); self.assertEqual(rc, 6)
-    # state/LIVE file flag, temp DISPATCH_STATE only
+    # FLAG r1 (662000a461fd, l243): state/LIVE file flag, temp DISPATCH_STATE only
     def _flagfile(self): return os.path.join(os.environ["DISPATCH_STATE"], "LIVE")
     def test_no_file_no_env_zero_calls(self):
         self.assertFalse(os.path.exists(self._flagfile()))

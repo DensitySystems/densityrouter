@@ -5,7 +5,7 @@ Run: python3 tests/test_failover_lease.py
 """
 import hashlib, json, os, shutil, subprocess, sys, tempfile, unittest
 sys.dont_write_bytecode = True
-import os as _os; _os.environ["DENSITYROUTER_CONFIG"] = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"); assert _os.environ["DENSITYROUTER_CONFIG"].endswith(_os.path.join("fixtures", "test.config"))
+import os as _os; _os.environ.setdefault("DENSITYROUTER_CONFIG", _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"))
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); sys.path.insert(0, ROOT)
 import dispatcher as D, live as LV, harness_call as HC
 
@@ -14,7 +14,7 @@ TEXT = (
     "# PACKET: walk\n"
     "\n"
     "## Objective\n"
-    "Fix a script in the scratch dir.\n"
+    "Fix a script in the box scratch dir.\n"
 )
 
 
@@ -334,7 +334,9 @@ class FailoverLease(unittest.TestCase):
             raw = f.read()
         first = HC.poll_async("stale-job", now=deadline + 10)
         self.assertEqual(first["status"], "STALE")
-        self.assertEqual(HC.read_health()["async-fake"], {"class": "STALE", "ts": deadline})
+        stale_rec = HC.read_health()["async-fake"]
+        self.assertEqual(stale_rec["class"], "STALE")
+        self.assertEqual(stale_rec["ts"], deadline)
         with open(D.health_path(), "rb") as f:
             health_raw = f.read()
         second = HC.poll_async("stale-job", now=deadline + 500)
@@ -347,12 +349,16 @@ class FailoverLease(unittest.TestCase):
             self.assertEqual(f.read(), raw)
         later = deadline + 1000
         HC.record_health("async-fake", "done", now=later)
-        self.assertEqual(HC.read_health()["async-fake"], {"class": "done", "ts": later})
+        done_rec = HC.read_health()["async-fake"]
+        self.assertEqual(done_rec["class"], "done")
+        self.assertEqual(done_rec["ts"], later)
         with open(D.health_path(), "rb") as f:
             done_raw = f.read()
         again = HC.poll_async("stale-job", now=deadline + 5000)
         self.assertEqual(again["status"], "STALE")
-        self.assertEqual(HC.read_health()["async-fake"], {"class": "done", "ts": later})
+        still = HC.read_health()["async-fake"]
+        self.assertEqual(still["class"], "done")
+        self.assertEqual(still["ts"], later)
         with open(D.health_path(), "rb") as f:
             self.assertEqual(f.read(), done_raw)
         with open(pend, "rb") as f:

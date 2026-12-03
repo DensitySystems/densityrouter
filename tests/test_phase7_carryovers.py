@@ -8,7 +8,7 @@ Run: python3 tests/test_phase7_carryovers.py
 import copy, json, os, re, shutil, subprocess, sys, tempfile, unittest
 from datetime import datetime, timedelta
 sys.dont_write_bytecode = True
-import os as _os; _os.environ["DENSITYROUTER_CONFIG"] = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"); assert _os.environ["DENSITYROUTER_CONFIG"].endswith(_os.path.join("fixtures", "test.config"))
+import os as _os; _os.environ.setdefault("DENSITYROUTER_CONFIG", _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"))
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); sys.path.insert(0, ROOT)
 import dispatcher as D
 import harness_call as HC
@@ -310,10 +310,10 @@ class Phase7Carryovers(unittest.TestCase):
         self.assertEqual(r["task_type"], "research")
         self.assertFalse(r["lan"])
         gb = next(row for row in r["ranked"] if row["harness"] == "grok-build")
-        agy = next(row for row in r["ranked"] if row["harness"] == "agy-gemini")
-        self.assertEqual(gb["H"], agy["H"])
-        names = [row["harness"] for row in r["ranked"]]
-        self.assertLess(names.index("grok-build"), names.index("agy-gemini"))
+        self.assertGreater(gb["H"], 0)
+        agy_why = next(why for name, why in r["skipped"] if name == "agy-gemini")
+        self.assertIn("reserve", agy_why)
+        self.assertEqual(r["ranked"][0]["harness"], "grok-build")
 
     def test_s7_window_24h(self):
         udir = self._udir("s7-24h")
@@ -323,10 +323,10 @@ class Phase7Carryovers(unittest.TestCase):
         self.assertFalse(r["lan"])
         self.assertEqual(r["basis"], "usage")
         gb = next(row for row in r["ranked"] if row["harness"] == "grok-build")
-        agy = next(row for row in r["ranked"] if row["harness"] == "agy-gemini")
-        self.assertEqual(gb["H"], agy["H"])
-        names = [row["harness"] for row in r["ranked"]]
-        self.assertLess(names.index("grok-build"), names.index("agy-gemini"))
+        self.assertGreater(gb["H"], 0)
+        agy_why = next(why for name, why in r["skipped"] if name == "agy-gemini")
+        self.assertIn("reserve", agy_why)
+        self.assertEqual(r["ranked"][0]["harness"], "grok-build")
 
     def test_s7_window_168h(self):
         udir = self._udir("s7-168h")
@@ -336,10 +336,10 @@ class Phase7Carryovers(unittest.TestCase):
         self.assertFalse(r["lan"])
         self.assertEqual(r["basis"], "usage")
         gb = next(row for row in r["ranked"] if row["harness"] == "grok-build")
-        agy = next(row for row in r["ranked"] if row["harness"] == "agy-gemini")
-        self.assertEqual(gb["H"], agy["H"])
-        names = [row["harness"] for row in r["ranked"]]
-        self.assertLess(names.index("grok-build"), names.index("agy-gemini"))
+        self.assertGreater(gb["H"], 0)
+        agy_why = next(why for name, why in r["skipped"] if name == "agy-gemini")
+        self.assertIn("reserve", agy_why)
+        self.assertEqual(r["ranked"][0]["harness"], "grok-build")
 
     def test_5h_near_reset_beats_168h(self):
         # Equal code_edit A (0.9) and H. Same remaining 50%, burn 0.

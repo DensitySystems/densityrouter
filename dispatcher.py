@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
-"""Dispatcher: routing, approval checks, leases, redaction and the command line.
-The dispatcher itself sends nothing (live.py does), never approves a packet and never writes the GO ledger. Standard library only.
+"""Harness dispatcher, phase 1 (DRY-RUN ONLY). Clean-room, in-house; no HarnessRouter code.
+Packet: PACKET-HARNESS-DISPATCHER-BUILD-20261024.md (4b0e58e34dcc). Design r2 6da41176a7c4.
+Never sends, never self-GOs, never writes GO/CLOSE. stdlib only.
 
-Precedence, applied in this order everywhere:
-  1. hard rules: KILL file, LAN rule (LAN work -> lan.harness only), lease
+PRECEDENCE (CA M3), one order, everywhere:
+  1. hard rules: KILL file, laws (LAN -> Grok Build), lease
      (no cap gate: a missing, null, or 0 cap is no ceiling; enabled is not a skip)
   2. score = A^0.6 * U^0.4 * H
      When every scored harness is config-gap, score = A^0.6 * H (basis ability-only).
      Ties then go to the lowest recent usage-counter count, then fallback order.
   3. fallback order (Grok Build > Cursor > AGY/Gemini) ONLY as tie-break
      (|score diff| < 1e-9) or when every score is unknown.
+     The density profile skips a pool whose remaining fraction is at or under 0.10.
+     0.4 above is the usage exponent. The floor number lives in densityrouter.defaults.json.
 """
-import argparse, hashlib, json, os, re, sys, time
+import argparse, fcntl, hashlib, json, os, re, sys, time
 from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -23,9 +26,9 @@ KILL = os.environ.get("DISPATCH_KILL", os.path.join(HERE, "KILL"))
 FALLBACK = C.routed()  # config: harnesses with route=true, in file order
 ROUTE_EXCLUDED = tuple(h for h, v in C.harnesses().items() if not v.get("route"))
 U_DEFAULT = 0.3
-# 168*((0.9/0.8)**1.5-1)*1.15/168 rounded to 0.2224, so an ability-0.8 harness with unused allowance strictly outranks an ability-0.9 harness without it.
+# Reviewer GATE-LOG l288: 168*((0.9/0.8)**1.5-1)*1.15/168 rounded to 0.2224. S3 stays strict.
 K_STEP_REL = 0.2224
-PHASE1_NOTE = "No usage snapshots: routing by ability only (U = 0.3 default)"
+PHASE1_NOTE = "PHASE 1: no usage snapshots -> routing by ability alone (U=0.3 neutral default, CA L2)"
 
 # L3: adapter owners. Process off is the KILL file. enabled=false is not a balancer flag.
 ADAPTERS = {h: {"owner": v.get("owner", "unset"), "off": v.get("off", "KILL file")} for h, v in C.harnesses().items()}
@@ -42,46 +45,7 @@ def sha256f(p):
     with open(p, "rb") as f: h.update(f.read())
     return h.hexdigest()
 
-def read_packet_nofollow(p):
-    """Read a packet that is a regular file. A symlink is refused (O_NOFOLLOW).
-
-    Returns (text, sha256 hex). OSError if the open fails.
-    """
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(p, flags)
-    try:
-        chunks = []
-        while True:
-            b = os.read(fd, 1 << 16)
-            if not b: break
-            chunks.append(b)
-        raw = b"".join(chunks)
-        return raw.decode("utf-8", "surrogateescape"), hashlib.sha256(raw).hexdigest()
-    finally:
-        os.close(fd)
-
-def exact_secret_hit(text, path=None):
-    """True when a token in text hashes to a line in the secret-hash file.
-
-    The file holds sha256 hex, one per line. It does not hold the secret.
-    Missing file means no hit. This does not log the text.
-    """
-    path = path if path is not None else os.environ.get("DENSITYROUTER_SECRET_HASHES")
-    if not path or not text:
-        return False
-    try:
-        with open(path, encoding="utf-8") as f:
-            hashes = {ln.strip() for ln in f if len(ln.strip()) == 64}
-    except OSError:
-        return False
-    if not hashes:
-        return False
-    for tok in re.findall(r"\S+", text):
-        if hashlib.sha256(tok.encode("utf-8", "surrogateescape")).hexdigest() in hashes:
-            return True
-    return False
-
-# ---------- redaction ----------
+# ---------- M2 redaction ----------
 SHA_FIELDS = {"sha", "sha256", "packet_sha", "receipt_sha", "commit"}
 SHA_RE = re.compile(r"^(?:[0-9a-f]{12}|[0-9a-f]{64})$")
 LONGHEX = re.compile(r"\b[0-9a-fA-F]{20,}\b")
@@ -112,7 +76,7 @@ def redact(obj, key=None):
         return redact_text(obj)
     return obj, 0
 
-# ---------- lease ----------
+# ---------- M1 lease ----------
 def lease_dir(): return (os.environ.get("DISPATCH_STATE") or C.path("state_dir")) + "/leases"
 
 def lease_acquire(job, owner, ttl=600, now=None):
@@ -349,7 +313,7 @@ def usage_for(h, udir, now=None):
 
     expected_unused = remaining - burn * hours_to_reset, all fractions.
     A burn key in the snapshot is used as given. A missing burn is never
-    replaced with 0: the usage counter supplies an observed pct/h, and if
+    replaced with 0: the Phase 2 counter supplies an observed pct/h, and if
     that rate does not exist the waste term is omitted (neutral, U = rem).
 
     rem is the remaining fraction. eu is expected_unused. tl is hours_to_reset
@@ -360,15 +324,15 @@ def usage_for(h, udir, now=None):
     remainders stay distinct. Age > 6h and <= 24h multiplies that U by 0.5.
     Age > 24h is unknown U 0.3, as before.
 
-    K_STEP_REL = 0.2224. rounded
+    K_STEP_REL = 0.2224. reviewer l288 rounds
     168 * ((0.9/0.8)**1.5 - 1) * 1.15 / 168 to that value. Score is
     A^0.6 * U^0.4, so U_A/U_B must exceed (0.9/0.8)**1.5 ≈ 1.1932 for an
     ability-0.8 wasting harness to beat an ability-0.9 harness that is not
-    wasting. A term that only multiplies by expected_unused vanishes as
+    wasting (S3). A term that only multiplies by expected_unused vanishes as
     expected_unused → 0+, so it cannot clear a fixed ratio for every positive
     waste. The step does: at any eu > 0 the multiplier is already
     1 + 0.2224 before the prox term, which is above that bar. The 1.15 factor
-    inside the rounding keeps that ordering strict. prox is how close reset is inside
+    inside the rounding keeps S3 strict. prox is how close reset is inside
     the window (1 at reset, 0 when a full window remains), so the same waste
     scores higher nearer the reset and window length changes U.
 
@@ -380,28 +344,33 @@ def usage_for(h, udir, now=None):
     keep the pre-phase result. A snapshot the writer actually wrote (state
     "counter") is scored from its fields and is not config-gap.
     """
+    return _usage_math(h, udir, now)[:2]
+
+def _usage_math(h, udir, now=None):
+    """Same numbers as usage_for, plus eu and prox when the waste term is computed."""
     if not udir or not os.path.isdir(udir):
         p = os.path.join(udir, "%s.json" % h) if udir else None
         if not p or not os.path.exists(p):
-            return U_DEFAULT, "unknown"
+            return U_DEFAULT, "unknown", None, None
     else:
         p = os.path.join(udir, "%s.json" % h)
         if not os.path.exists(p):
             if _writer_config_gap(h):
-                return 0.0, "config-gap"
-            return U_DEFAULT, "unknown"
+                return 0.0, "config-gap", None, None
+            return U_DEFAULT, "unknown", None, None
     s = load(p); now = now or time.time()
     age_h = (now - datetime.fromisoformat(s["read_at"]).timestamp()) / 3600.0
     if age_h > 24:
-        return U_DEFAULT, "unknown(>24h)"
+        return U_DEFAULT, "unknown(>24h)", None, None
     rem = float(s["remaining_pct"]) / 100.0
-    # K_STEP_REL keeps that ordering strict: 1 + 0.2224 > (0.9/0.8)**1.5. See the docstring.
+    eu = prox = None
+    # K_STEP_REL keeps S3 strict: 1 + 0.2224 > (0.9/0.8)**1.5. See the docstring.
     if "burn_pct_per_h" in s and s["burn_pct_per_h"] is not None and not isinstance(s["burn_pct_per_h"], bool):
         burn_pct = float(s["burn_pct_per_h"])
     else:
         burn_pct = _observed_burn_pct_per_h(h, udir, now, s)
-    # the reset is the one parsed from the CLI's own /usage (newest parsed ledger row).
-    # cursor's date-only reset is stored as 00:00 UTC (flagged date-only) and scored; a legacy bare date or unknown scores waste 0 (U = rem). Without any CLI read the snapshot's reset stands
+    # l296 / t1055u: the reset is the one parsed from the CLI's own /usage (newest parsed ledger row).
+    # r3 (GATE-LOG line 298): cursor's date-only reset is stored as 00:00 UTC (flagged date-only) and scored; a legacy bare date or unknown scores waste 0 (U = rem). Without any CLI read the snapshot's reset stands
     # (production declarations are unset, so that path is config-gap; only test fixtures declare one).
     cli_found, cli_reset = _cli_reset(h)
     if cli_found and (not cli_reset or cli_reset == "unknown" or len(cli_reset) == 10):  # date-only: no time printed
@@ -417,7 +386,7 @@ def usage_for(h, udir, now=None):
         if eu > 0:
             w = float(s["window_len_h"])
             if w > 0:
-                # prox is nearness to reset inside the window.
+                # reviewer l288: prox is nearness to reset inside the window.
                 prox = min(1.0, max(0.0, 1.0 - tl / w))
                 u = rem * (1.0 + K_STEP_REL + eu * prox)
             else:
@@ -425,11 +394,18 @@ def usage_for(h, udir, now=None):
         else:
             u = rem
     if age_h > 6:
-        return u * 0.5, "stale"
-    return u, "fresh"
+        return u * 0.5, "stale", eu, prox
+    return u, "fresh", eu, prox
+
+def waste_active(h, udir, now=None):
+    """True only when expected unused and nearness to reset are both positive."""
+    _u, _state, eu, prox = _usage_math(h, udir, now)
+    if eu is None or prox is None:
+        return False
+    return eu > 0 and prox > 0
 
 # ---------- route ----------
-# LAN detection: declared Placement / Network placement / Hosts / Host lines and the
+# LAN (phase 1B r2): declared Placement / Network placement / Hosts / Host lines and the
 # Objective line only. No body scan. Role names come from the IP schema at runtime.
 PLACEMENT_RE = re.compile(
     r"(?im)^\s*(?:[-*]\s*)?\**(?P<key>Hosts?|Network placement|Placement)\**\s*:\s*(?P<val>.+)$")
@@ -438,7 +414,7 @@ NEXT_SEC = re.compile(r"^\s*(?:#+\s|\d+\.\s|[A-Z][A-Za-z /+-]{2,40}:)")
 OBJ_RE = re.compile(r"(?im)^\s*(?:\d+\.\s*)?\**Objective\**\s*:\s*(.+)$")
 # Word-bounded explicit token: "LAN", which also covers "on the LAN" and "LAN host(s)".
 _LAN_TOKEN_RE = re.compile(r"(?i)\bLAN\b")
-_FIELD_OFF_RE = re.compile(r"(?i)^\s*(?:none|n/a|local)\b")
+_FIELD_OFF_RE = re.compile(r"(?i)^\s*(?:none|n/a|box)\b")
 _HOSTS_CLAUSE_RE = re.compile(r"(?i)\bHosts?\s*:\s*(.+)$")
 _WORD_RE = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*")
 # Address-shaped spans are ignored. They are not a LAN signal and are never returned.
@@ -559,7 +535,7 @@ def _field_is_lan(key, val, roles):
 def is_lan(text):
     """LAN only from a declared Placement / Network placement / Hosts / Host line, or the Objective line.
     Explicit LAN token, or a Hosts/Host value that names a lan_roles() name. No body scan.
-    A value starting none / n/a / local is not LAN. A missing or empty schema fails closed on Hosts."""
+    A value starting none / n/a / box is not LAN. A missing or empty schema fails closed on Hosts."""
     roles = lan_roles()
     for m in PLACEMENT_RE.finditer(text or ""):
         if _field_is_lan(m.group("key"), m.group("val"), roles):
@@ -609,22 +585,207 @@ def classify(text):
         if re.search(r, t0): return t
     return "code_edit"
 
+# Effort word. Paths are counted on the classified text. Boundaries and Gates are read
+# from the raw packet, and the heading word itself is not a positive line.
+_PATH_SUFFIX = r"py|pyw|md|json|js|mjs|cjs|ts|tsx|css|html|htm|sh|toml|yml|yaml|txt"
+PATH_RE = re.compile(
+    r"`([^`\n]+)`"
+    r"|((?:(?:\.\./|\./|~/|~|/)?)(?:[\w.-]+/)+[\w.-]+\.(?:" + _PATH_SUFFIX + r"))\b"
+    r"|([\w.-]+\.(?:" + _PATH_SUFFIX + r"))\b",
+    re.I)
+BOUND_RE = re.compile(r"(?i)^\s*(?:#+\s*|\d+\.\s*|[-*]\s*)?\**(Boundaries|Gates)\b\**\s*:?\s*(.*)$")
+_EFFORT_WORD_RE = re.compile(r"[A-Za-z]{3,}")
+_EFFORT_KEYS = ("effort", "effort_why", "effort_requested", "effort_from")
+
+def _path_key(raw):
+    return (raw or "").strip().strip("`").strip().lower().rstrip(".,:;)")
+
+def path_keys(scope):
+    """Distinct path keys in scope, in find order. Case is folded. One backtick is one key."""
+    found = []
+    for m in PATH_RE.finditer(scope or ""):
+        raw = next((g for g in m.groups() if g), "")
+        key = _path_key(raw)
+        if key and key not in found:
+            found.append(key)
+    return found
+
+def effort_scope(text):
+    """Objective lines when any exist, otherwise the classified text. Negated clauses are already gone."""
+    objs = OBJ_RE.findall(text or "")
+    if objs:
+        return "\n".join(strip_negated(x) for x in objs)
+    return classify_text(text or "")
+
+def _line_positive(line):
+    if NEG_LINE_RE.search(line or ""):
+        return False
+    return _EFFORT_WORD_RE.search(strip_negated(line or "")) is not None
+
+def section_constrained(text):
+    """True when a Boundaries or Gates body still says something after negation is removed."""
+    lines = (text or "").splitlines()
+    i = 0
+    while i < len(lines):
+        m = BOUND_RE.match(lines[i])
+        if not m:
+            i += 1
+            continue
+        body = [m.group(2)]
+        i += 1
+        while i < len(lines) and not NEXT_SEC.match(lines[i]):
+            body.append(lines[i])
+            i += 1
+        if any(_line_positive(line) for line in body):
+            return True
+    return False
+
+def effort_facts(text):
+    """Packet facts the ability row does not price. `multi-site`, `constrained`, or both."""
+    facts = set()
+    if len(path_keys(effort_scope(text))) >= 2:
+        facts.add("multi-site")
+    if section_constrained(text):
+        facts.add("constrained")
+    return facts
+
+def effort_rule(facts):
+    facts = set(facts or ())
+    if facts == {"multi-site", "constrained"}:
+        return "multi-site+constrained"
+    if facts == {"multi-site"}:
+        return "multi-site"
+    if facts == {"constrained"}:
+        return "constrained"
+    return None
+
+def effort_word(facts):
+    """`medium` for one fact, `high` for both. Never `low`, `xhigh`, or `max`."""
+    rule = effort_rule(facts)
+    if rule == "multi-site+constrained":
+        return "high"
+    if rule in ("multi-site", "constrained"):
+        return "medium"
+    return None
+
+def _clear_effort(item):
+    for key in _EFFORT_KEYS:
+        item.pop(key, None)
+
+def _write_effort(item, effort=None, why=None, requested=None, source=None):
+    _clear_effort(item)
+    if effort is not None:
+        item["effort"] = effort
+    if why is not None:
+        item["effort_why"] = why
+    if requested is not None:
+        item["effort_requested"] = requested
+    if source is not None:
+        item["effort_from"] = source
+
+# Same heading shape as Objective. Effort and Difficulty are one word.
+# Harness and Model are one route-harness name. The first of each pair wins.
+_SELECT_RE = re.compile(
+    r"(?im)^[ \t]*(?:\d+\.[ \t]*)?\**(?P<key>Effort|Difficulty|Harness|Model)\**[ \t]*:[ \t]*(?P<val>[^\n]+)$")
+
+def _select_token(raw):
+    text = (raw or "").strip().strip("*_`\"'").strip()
+    if not text:
+        return None
+    tok = text.split()[0].strip("*_`\"'").rstrip(".,:;")
+    return tok or None
+
+def packet_select(text):
+    """(effort word or None, harness token or None) from packet lines. No line leaves both empty."""
+    effort = None
+    harness = None
+    for m in _SELECT_RE.finditer(text or ""):
+        key = m.group("key").lower()
+        val = _select_token(m.group("val"))
+        if not val:
+            continue
+        if key in ("effort", "difficulty"):
+            if effort is None:
+                effort = val
+        elif harness is None:
+            harness = val
+    return effort, harness
+
+def _fallback_name(name):
+    """Route harness for a packet token, or None when that name is not routed."""
+    if not name:
+        return None
+    if name in FALLBACK:
+        return name
+    folded = name.lower()
+    for h in FALLBACK:
+        if h.lower() == folded:
+            return h
+    return None
+
+def _promote_ranked(rows, name):
+    """Move a ranked harness first. Does not write score fields.
+    An unranked name leaves the list. Returns True only when the row moved."""
+    if not name:
+        return False
+    idx = next((i for i, row in enumerate(rows) if row.get("harness") == name), None)
+    if idx is None or idx == 0:
+        return False
+    rows.insert(0, rows.pop(idx))
+    return True
+
+def apply_effort(ranked, explanations, text):
+    """Write the effort word onto each ranked harness. Yellow and orange remove it.
+    A skipped harness is not in `ranked` and keeps the caller word route already copied."""
+    facts = effort_facts(text)
+    auto = effort_word(facts)
+    auto_rule = effort_rule(facts)
+    by_h = {item.get("harness"): item for item in explanations}
+    for row in ranked:
+        caller = row.get("effort")
+        if caller in (None, ""):
+            caller = None
+        if caller is not None:
+            chosen, rule = caller, "stored"
+        elif auto is not None:
+            chosen, rule = auto, auto_rule
+        else:
+            chosen, rule = None, None
+        ceiling = row.get("ceiling")
+        targets = [row]
+        item = by_h.get(row.get("harness"))
+        if item is not None and item is not row:
+            targets.append(item)
+        if ceiling in ("yellow", "orange") and chosen is not None:
+            why = "clipped-" + ceiling
+            for target in targets:
+                _write_effort(target, why=why, requested=chosen, source=rule)
+        elif chosen is not None:
+            for target in targets:
+                _write_effort(target, effort=chosen, why=rule)
+        else:
+            for target in targets:
+                _clear_effort(target)
+
 UNKNOWN = "UNKNOWN"
 
-# ---------- packet corpus (excludes *.bak*) ----------
+# ---------- CA N2: corpus without *.bak* ----------
 import fnmatch
 def corpus(d=None, pat="*.md"):
     import glob
     d = d or C.path("packets_dir")
     return sorted(p for p in glob.glob(os.path.join(d, pat)) if not fnmatch.fnmatch(os.path.basename(p), "*.bak*"))
 
-# Cooldown length N in seconds, unset by default; None = config-gap, no cooldown skip applied. One N for every harness and failure class.
+# HEALTH_COOLDOWN_S stays None. It is not the breaker switch. A caller may still pass
+# cooldown_s to health_skip (the old single length for every class). The breaker below
+# is what route uses when that length is unset. Its numbers come from the routing profile.
 HEALTH_COOLDOWN_S = None
+_FLOOR_UNSET = object()
 FAIL_CLASSES = {"failed_retryable", "timed_out", "failed_hold:usage", "failed_hold:not_installed", "cancelled", "STALE"}
-# Live fallback moves to the next harness only for these. Every other status stops.
-# failed_hold:not_installed is a missing binary: an unpinned run falls back to the next harness. A pin still tries only that harness.
+# Live walk moves to the next harness only for these. Every other status stops.
+# failed_hold:not_installed is a missing binary: an unpinned walk moves on. A pin still tries only that harness.
 WALK_STATUSES = {"failed_retryable", "timed_out", "failed_hold:usage", "failed_hold:not_installed"}
-HEALTH_GAP = "HEALTH_COOLDOWN_S unset, cooldown not applied"
+HEALTH_GAP = "gap 6: HEALTH_COOLDOWN_S unset, cooldown not applied"
 
 def health_path():
     """health.json under $DISPATCH_STATE, else <dispatcher>/state. No harness_call import."""
@@ -659,6 +820,218 @@ def health_skip(h, rec, now, n):
     except (TypeError, KeyError):
         return False
 
+def _blank_health():
+    return {
+        "class": None, "ts": None, "state": "closed", "failure_count": 0,
+        "opened_at": None, "cooldown_seconds": None, "until": None,
+        "error_timestamps": [], "open_class": None, "usage_opens": 0,
+    }
+
+def _coerce_health(rec):
+    """A stored row, or a blank closed row. Old rows that only have class and ts stay closed."""
+    base = _blank_health()
+    if not isinstance(rec, dict):
+        return base
+    if "class" in rec:
+        base["class"] = rec.get("class")
+    if "ts" in rec:
+        base["ts"] = rec.get("ts")
+    state = rec.get("state")
+    if state in ("closed", "open", "half_open"):
+        base["state"] = state
+    try:
+        base["failure_count"] = int(rec.get("failure_count") or 0)
+    except (TypeError, ValueError):
+        base["failure_count"] = 0
+    try:
+        base["usage_opens"] = int(rec.get("usage_opens") or 0)
+    except (TypeError, ValueError):
+        base["usage_opens"] = 0
+    for key in ("opened_at", "cooldown_seconds", "until", "open_class"):
+        if key in rec:
+            base[key] = rec.get(key)
+    stamps = rec.get("error_timestamps")
+    if isinstance(stamps, list):
+        kept = []
+        for t in stamps:
+            if isinstance(t, bool) or not isinstance(t, (int, float)):
+                continue
+            kept.append(float(t))
+        base["error_timestamps"] = kept
+    return base
+
+def breaker_state(rec, now):
+    """closed, open, or half_open. half_open is open whose until has passed. It is not written back here."""
+    rec = _coerce_health(rec)
+    until = rec.get("until")
+    if rec["state"] == "open" and isinstance(until, (int, float)) and not isinstance(until, bool) and now >= until:
+        return "half_open"
+    if rec["state"] in ("open", "half_open"):
+        return rec["state"]
+    return "closed"
+
+def _breaker_duration(status, rec, breaker):
+    """Seconds for a new open. A flat profile uses one length. Otherwise usage steps the ladder."""
+    if "flat_s" in breaker:
+        return float(breaker["flat_s"])
+    if status == "failed_hold:usage":
+        ladder = tuple(breaker["usage_ladder_s"])
+        step = rec["usage_opens"]
+        if step < 0:
+            step = 0
+        dur = ladder[step if step < len(ladder) else -1]
+        rec["usage_opens"] = step + 1
+        return dur
+    if status == "timed_out":
+        return float(breaker["timed_out_s"])
+    return float(breaker["other_s"])
+
+def _open_breaker(rec, status, now, stamps, breaker):
+    dur = _breaker_duration(status, rec, breaker)
+    rec["state"] = "open"
+    rec["class"] = status
+    rec["ts"] = now
+    rec["opened_at"] = now
+    rec["cooldown_seconds"] = dur
+    rec["until"] = now + dur
+    rec["open_class"] = status
+    rec["error_timestamps"] = stamps
+    return rec
+
+def apply_health(prev, status, now, profile=None):
+    """One harness row after a done or a failure class. PENDING and other statuses never get here."""
+    rec = _coerce_health(prev)
+    now = float(now)
+    breaker = C.policy(profile)["breaker"]
+    hour_s = float(breaker["hour_s"])
+    consecutive = int(breaker["consecutive"])
+    hourly = int(breaker["hourly"])
+    view = breaker_state(rec, now)
+    if status == "done":
+        rec["class"] = "done"
+        rec["ts"] = now
+        if view == "open":
+            return rec  # a done while the breaker is still open does not close it
+        if view == "half_open":
+            rec["state"] = "closed"
+            rec["failure_count"] = 0
+            rec["opened_at"] = None
+            rec["cooldown_seconds"] = None
+            rec["until"] = None
+            rec["open_class"] = None
+            return rec
+        rec["state"] = "closed"
+        rec["failure_count"] = 0
+        return rec
+    stamps = [t for t in rec["error_timestamps"] if now - t < hour_s]
+    stamps.append(now)
+    if view == "open":
+        rec["class"] = status
+        rec["ts"] = now
+        rec["error_timestamps"] = stamps  # opened_at and until stay
+        return rec
+    if view == "half_open":
+        rec["failure_count"] = rec["failure_count"] + 1
+        return _open_breaker(rec, status, now, stamps, breaker)
+    rec["failure_count"] = rec["failure_count"] + 1
+    rec["class"] = status
+    rec["ts"] = now
+    rec["error_timestamps"] = stamps
+    rec["state"] = "closed"
+    if rec["failure_count"] >= consecutive or len(stamps) >= hourly:
+        return _open_breaker(rec, status, now, stamps, breaker)
+    return rec
+
+def commit_health(harness, status, now=None, profile=None):
+    """Lock, apply one status, replace health.json. None when the status is not recorded."""
+    if status != "done" and status not in FAIL_CLASSES:
+        return None
+    now = time.time() if now is None else float(now)
+    path = health_path()
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    lock_path = path + ".lock"
+    with open(lock_path, "a+") as lockf:
+        fcntl.flock(lockf.fileno(), fcntl.LOCK_EX)
+        try:
+            data = read_health(path)
+            rec = apply_health(data.get(harness), status, now, profile=profile)
+            data[harness] = rec
+            tmp = path + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(data, f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+        finally:
+            fcntl.flock(lockf.fileno(), fcntl.LOCK_UN)
+    return rec
+
+def probe_path(h):
+    return os.path.join(os.path.dirname(health_path()), "probes", h)
+
+def _probe_owner_alive(path):
+    try:
+        with open(path) as f:
+            pid = int((f.read() or "0").strip() or "0")
+    except (OSError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+def probe_held(h):
+    path = probe_path(h)
+    return os.path.exists(path) and _probe_owner_alive(path)
+
+def acquire_probe(h):
+    """One in-flight probe for this harness. False when a live owner already holds it."""
+    path = probe_path(h)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    for _ in range(2):
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileExistsError:
+            if _probe_owner_alive(path):
+                return False
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
+            continue
+        os.write(fd, str(os.getpid()).encode())
+        os.close(fd)
+        return True
+    return False
+
+def release_probe(h):
+    try:
+        os.remove(probe_path(h))
+    except FileNotFoundError:
+        pass
+
+def breaker_gate(h, now=None):
+    """go, probe (lock held), or skip. Closed harnesses are go and take no lock."""
+    now = time.time() if now is None else float(now)
+    rec = read_health().get(h)
+    view = breaker_state(rec, now) if isinstance(rec, dict) else "closed"
+    if view == "open":
+        until = rec.get("until") if isinstance(rec, dict) else None
+        opened = rec.get("open_class") if isinstance(rec, dict) else None
+        return "skip", "breaker open %s until %s" % (opened or rec.get("class"), until)
+    if view == "half_open":
+        if acquire_probe(h):
+            return "probe", None
+        return "skip", "breaker half-open probe busy"
+    return "go", None
+
 def _recent_use(h, udir):
     """This harness's usage-counter count, or 0 when the counter is missing."""
     if not udir:
@@ -675,44 +1048,227 @@ def _recent_use(h, udir):
     except (OSError, TypeError, ValueError):
         return 0
 
-def route(text, capmap, caps, udir=None, health=None, job=None, now=None, cooldown_s=None):
+def _snapshot_remaining_fraction(h, udir):
+    """Writer snapshot remaining as a fraction, or None. Does not invent 0 or 100."""
+    if not udir or not os.path.isdir(udir):
+        return None
+    try:
+        snap = load(os.path.join(udir, "%s.json" % h))
+    except (OSError, ValueError, TypeError):
+        return None
+    if not isinstance(snap, dict):
+        return None
+    pct = snap.get("remaining_pct")
+    if isinstance(pct, bool) or not isinstance(pct, (int, float)):
+        return None
+    return float(pct) / 100.0
+
+def pool_remaining_fraction(h, udir=None):
+    """Tightest allowance fraction from the latest parsed reading, else the snapshot, else None."""
+    import usage_layer as UL
+    frac = UL.latest_allowance_fraction(h)
+    if frac is not None:
+        return frac
+    return _snapshot_remaining_fraction(h, udir)
+
+def _under_floor(rem, floor, compare):
+    """le skips remaining equal to the floor. lt leaves that remaining ranked."""
+    if compare == "lt":
+        return rem < floor
+    return rem <= floor
+
+def _unknown_excludes(h, pol):
+    if pol.get("unknown_remaining") == "exclude":
+        return True
+    return (pol.get("unknown_by_harness") or {}).get(h) == "exclude"
+
+def _reserve_reason(h, udir, floor, compare="le", exclude_unknown=False):
+    """Skip reason for the reserve rule. None keeps the harness ranked for this check."""
+    rem = pool_remaining_fraction(h, udir)
+    if rem is None:
+        if exclude_unknown:
+            return "reserve %s remaining unknown" % h
+        return None
+    if floor is None:
+        return None
+    try:
+        floor_f = float(floor)
+    except (TypeError, ValueError):
+        return None
+    if not _under_floor(rem, floor_f, compare):
+        return None
+    return "reserve %s remaining %.4f" % (h, rem)
+
+def budget_zone(remaining_pct, zones=None):
+    """Zone from remaining percent. Bands come from the routing profile. None if unknown."""
+    if remaining_pct is None or isinstance(remaining_pct, bool):
+        return None
+    try:
+        pct = float(remaining_pct)
+    except (TypeError, ValueError):
+        return None
+    bands = zones or C.policy()["zones"]
+    if pct >= float(bands["green"]):
+        return "green"
+    if pct >= float(bands["yellow"]):
+        return "yellow"
+    if pct >= float(bands["orange"]):
+        return "orange"
+    return "red"
+
+def _snapshot_record(h, udir):
+    if not udir or not os.path.isdir(udir):
+        return None
+    try:
+        snap = load(os.path.join(udir, "%s.json" % h))
+    except (OSError, ValueError, TypeError):
+        return None
+    return snap if isinstance(snap, dict) else None
+
+def zone_remaining_pct(h, udir, now=None):
+    """Remaining percent for the zone. A snapshot older than 24h, a config-gap, and unknown are None."""
+    import usage_layer as UL
+    pct = UL.latest_allowance_percent(h)
+    if pct is not None:
+        return pct
+    snap = _snapshot_record(h, udir)
+    if snap is None:
+        return None
+    raw = snap.get("remaining_pct")
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    try:
+        read_at = datetime.fromisoformat(snap["read_at"]).timestamp()
+        now_ts = time.time() if now is None else float(now)
+        age_h = (now_ts - read_at) / 3600.0
+    except (TypeError, ValueError, KeyError):
+        return None
+    if age_h > 24:
+        return None
+    return float(raw)
+
+def _apply_zone(h, udir, now, zones=None):
+    """(zone or None, skip reason or None). Yellow and orange alert and stay. Red skips unless waste is active."""
+    pct = zone_remaining_pct(h, udir, now)
+    zone = budget_zone(pct, zones)
+    if zone is None:
+        return None, None
+    if zone == "red" and not waste_active(h, udir, now):
+        return zone, "zone red %s" % h
+    if zone in ("yellow", "orange"):
+        import usage_layer as UL
+        UL.zone_alert_line(h, zone)
+    return zone, None
+
+def route(text, capmap, caps, udir=None, health=None, job=None, now=None, cooldown_s=None, *, reserve_floor=_FLOOR_UNSET, effort=None, profile=None):
+    pol = C.policy(profile)
+    if reserve_floor is _FLOOR_UNSET:
+        floor = pol.get("reserve_floor")
+        compare = pol.get("reserve_compare") or "le"
+    else:
+        floor = reserve_floor
+        compare = pol.get("reserve_compare") or "le"
+    zones = pol["zones"]
+    effort_map = effort or {}
+    line_effort, line_name = packet_select(text)
+    asked = _fallback_name(line_name)
     from_file = health is None
     if from_file:
         health_recs = read_health()
         n = HEALTH_COOLDOWN_S if cooldown_s is None else cooldown_s
-        if cooldown_s is None and n is None:
-            try:
-                cfg_n = (C.load().get("decision") or {}).get("health.cooldown_s")
-                if cfg_n is not None and not isinstance(cfg_n, bool):
-                    n = int(cfg_n)
-            except (TypeError, ValueError):
-                n = None
         health_now = time.time() if now is None else now
-        health_gap = HEALTH_GAP if (n is None and _health_has_failure(health_recs)) else None
+        # A stored failure is a breaker row, not this gap string. The string stays for callers that name it.
+        health_gap = None
     else:
         health = health or {}  # caller dict: H = health.get(h, 1.0); do not read the file
     ttype = classify(text); lan = is_lan(text)
-    rows, skipped = [], []
+    rows, skipped, explanations = [], [], []
     held = (lease_held(job, now) or pending_held(job, now)) if job else None
+
+    def _caller_effort(h):
+        """Dict word for this harness, else the packet Effort or Difficulty word."""
+        stored = effort_map.get(h)
+        if stored not in (None, ""):
+            return stored
+        if line_effort not in (None, ""):
+            return line_effort
+        return None
+
+    def _facts(h):
+        """One harness explanation. Score terms are added only when this harness is scored."""
+        item = {"harness": h, "pool": C.harness(h).get("pool") or h, "ranked": False, "codes": []}
+        rem = pool_remaining_fraction(h, udir)
+        if rem is not None:
+            item["remaining_pct"] = rem * 100.0
+        zone = budget_zone(zone_remaining_pct(h, udir, now), zones)
+        if zone is not None:
+            item["zone"] = zone
+        if zone in ("yellow", "orange"):
+            item["ceiling"] = zone
+        stored = _caller_effort(h)
+        if stored is not None:
+            item["effort"] = stored
+        return item
+
+    def _skip(h, fact, code, reason):
+        fact["ranked"] = False
+        fact["codes"] = [code]
+        explanations.append(fact)
+        skipped.append((h, reason))
+
     for h in FALLBACK:
         # No cap gate. A missing, null, or 0 cap is no ceiling, and a positive
         # daily_cap / used_today pair does not skip either. enabled is not a
         # skip and is not a score weight. caps is accepted and not consulted.
-        if lan and h != LAN_HARNESS: skipped.append((h, "hard: LAN work -> %s only (config lan.harness)" % LAN_HARNESS)); continue
+        fact = _facts(h)
+        if lan and h != LAN_HARNESS:
+            reason = "hard: LAN work -> %s only (config lan.harness)" % LAN_HARNESS
+            _skip(h, fact, reason, reason)
+            continue
         if from_file:
             rec = health_recs.get(h)
             if health_skip(h, rec, health_now, n):
-                skipped.append((h, "health: cooldown %s until %s" % (rec["class"], rec["ts"] + n)))
+                reason = "health: cooldown %s until %s" % (rec["class"], rec["ts"] + n)
+                _skip(h, fact, reason, reason)
+                continue
+            view = breaker_state(rec, health_now) if isinstance(rec, dict) else "closed"
+            if n is None and view == "open":
+                _skip(h, fact, "breaker open", "breaker open %s until %s" % (rec.get("open_class") or rec.get("class"), rec.get("until")))
+                continue
+            if n is None and view == "half_open" and probe_held(h):
+                _skip(h, fact, "half-open busy", "breaker half-open probe busy")
                 continue
             H = 1.0
         else:
             H = health.get(h, 1.0)
+        reserve = _reserve_reason(h, udir, floor, compare, _unknown_excludes(h, pol))
+        if reserve:
+            _skip(h, fact, "reserve", reserve)
+            continue
+        zone, zone_skip = _apply_zone(h, udir, now, zones)
+        if zone_skip:
+            _skip(h, fact, "zone red", zone_skip)
+            continue
         A = capmap[h].get(ttype)
         U, ustate = usage_for(h, udir, now)
         score = None if A is None else (A ** 0.6) * (U ** 0.4) * H
-        rows.append({"harness": h, "A": A, "U": round(U, 3), "usage": ustate, "H": H,
-                     "route_via": capmap[h].get("route_via") or C.harness(h).get("route_via", "direct"), "host": capmap[h].get("host") or C.harness(h).get("host", "local"),
-                     "score": None if score is None else round(score, 4), "fb": FALLBACK.index(h)})
+        row = {"harness": h, "A": A, "U": round(U, 3), "usage": ustate, "H": H, "zone": zone,
+               "route_via": capmap[h].get("route_via") or C.harness(h).get("route_via", "Harness"), "host": capmap[h].get("host") or C.harness(h).get("host", "box"),
+               "score": None if score is None else round(score, 4), "fb": FALLBACK.index(h)}
+        if zone in ("yellow", "orange"):
+            row["ceiling"] = zone
+        stored = _caller_effort(h)
+        if stored is not None:
+            row["effort"] = stored
+        rows.append(row)
+        fact["ranked"] = True
+        fact["codes"] = []
+        fact["A"] = row["A"]
+        fact["U"] = row["U"]
+        fact["usage"] = row["usage"]
+        fact["H"] = row["H"]
+        fact["score"] = row["score"]
+        explanations.append(fact)
     # Every scored harness in config-gap: ignore the gap and score on ability alone.
     ability_only = bool(rows) and all(r["usage"] == "config-gap" for r in rows)
     if ability_only:
@@ -720,6 +1276,10 @@ def route(text, capmap, caps, udir=None, health=None, job=None, now=None, cooldo
             A = r["A"]
             raw = None if A is None else (A ** 0.6) * r["H"]
             r["score"] = None if raw is None else round(raw, 4)
+        scored = {r["harness"]: r["score"] for r in rows}
+        for item in explanations:
+            if item.get("ranked") and item["harness"] in scored:
+                item["score"] = scored[item["harness"]]
     known = [r for r in rows if r["score"] is not None]
     if known:
         if ability_only:
@@ -733,13 +1293,25 @@ def route(text, capmap, caps, udir=None, health=None, job=None, now=None, cooldo
             why = "score tie -> fallback order" if tie else "score"
     else:
         rows.sort(key=lambda r: r["fb"]); why = "all scores unknown -> fallback order"
-    if held: rows = []  # No (re)route while a live lease or unexpired pending wait exists
+    # Scores are already final. A ranked packet harness moves first; a skip stays the skip.
+    if not held and _promote_ranked(rows, asked):
+        why = "packet harness -> %s" % asked
+    lease_why = "hard: lease held -> no reroute"
+    if held:  # M1: no (re)route while a live lease or unexpired pending wait exists
+        rows = []
+        for item in explanations:
+            item["ranked"] = False
+            item["codes"] = [lease_why]
+            for key in ("A", "U", "usage", "H", "score"):
+                item.pop(key, None)
     phase1 = all(r["usage"].startswith("unknown") for r in rows)
     out = {"task_type": ttype, "lan": lan, "lease": held, "ranked": rows, "skipped": skipped,
-           "decided_by": why if not held else "hard: lease held -> no reroute", "phase1": phase1,
-           "basis": "ability-only" if ability_only else "usage"}
+           "decided_by": why if not held else lease_why, "phase1": phase1,
+           "basis": "ability-only" if ability_only else "usage", "explanations": explanations}
     if from_file:
         out["health_gap"] = health_gap
+    if not held:
+        apply_effort(out["ranked"], out["explanations"], text)
     return out
 
 # ---------- dry-run ----------
@@ -779,7 +1351,7 @@ def main():
     a = sp.add_parser("dispatch"); a.add_argument("packet"); a.add_argument("--dry-run", action="store_true", required=True)
     a.add_argument("--ledger", default=C.path("go_ledger")); a.add_argument("--runs", default=C.path("runs")); a.add_argument("--usage-dir")
     a = sp.add_parser("adapters")
-    a = sp.add_parser("live", help="live caller; offline unless env DISPATCH_LIVE is exactly 1 or <state-dir>/LIVE exists")
+    a = sp.add_parser("live", help="LIVE-WIRING r1: live caller; offline unless env DISPATCH_LIVE is exactly 1")
     a.add_argument("packet"); a.add_argument("--ledger", default=C.path("go_ledger")); a.add_argument("--runs", default=C.path("runs")); a.add_argument("--usage-dir")
     a.add_argument("--harness", help="tests and operator use only: pin this harness after full checks; refusal exits 7; unset leaves routing unchanged")
     x = ap.parse_args(); check_kill()

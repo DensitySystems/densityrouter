@@ -2,40 +2,54 @@
 
 Use these terms, with these meanings, in code comments, user-facing strings and docs. Identifiers, config keys, flags, file names and exit codes keep their existing names.
 
+Open one leaf and stop. Code gates: `docs/leaves/code-ops.md`. Test locks: `docs/leaves/feature-locks.md`. Index: `docs/leaves/INDEX.md`. Where this page and a leaf disagree, this page follows the opened code in `dispatcher.py`, `harness_call.py`, `drconfig.py`, `usage_layer.py`, and `densityrouter.defaults.json`. A fact that code does not show is not defined here. The leaves were not rewritten.
+
 ## Core terms
 | term | meaning |
 |---|---|
-| router | densityrouter as a whole: it chooses a harness for a packet and, when live, runs it |
+| router | densityrouter as a whole: it chooses a harness for a packet and, when a caller sends, runs it. What `live.py` returns is not on file |
 | harness | one AI coding CLI configured under `harnesses.<name>` in `densityrouter.config` |
-| packet | a markdown job file; its `Objective:` line sets the task type |
-| task type | one of `browser`, `research`, `refactor`, `code_edit` |
-| candidate | a harness with `"route": true` that passed the hard rules |
-| hard rule | a check that removes a candidate or stops the run: KILL file, LAN rule, held lease |
-| score | `A^0.6 × U^0.4 × H` for a candidate |
-| ability (A) | the 0-1 value for a harness and task type in `capability-map.json` |
-| usage headroom (U) | the usage term of the score, computed from the latest usage snapshot |
-| health (H) | the health term of the score; 1.0 unless a cooldown is configured |
+| packet | a markdown job file. If any `Objective:` line exists, only those lines are classified, after negated clauses are removed. With no Objective, the rest of the packet is classified except headings `Basis`, `Input`, `Inputs`, `Boundaries`, `Gates`, `NEVER`, `NOT covered`, `Out of scope`, `Anti-jobs`, `Scars`, `Reviewer notes`, `Source`, and `Sources`. Negation words are `no`, `not`, `never`, `nor`, `without`, `don't`, `do not`, `does not`, `must not`, `cannot`, `can't`, through the next `.`, `;`, `!`, `?`, or end of line. The negation tests do not run `never`, `without`, `forbidden`, or `untouched` |
+| task type | one of `browser`, `research`, `refactor`, `code_edit`. First match wins, else `code_edit`. `classify` returns that bare string. It does not return a tuple |
+| candidate | a harness with `"route": true` that was not skipped. `route: false` is not scored and is not an explanation row. The explanation list is one row per fallback harness, not a fixed three |
+| hard rule | a check that removes a candidate or stops the run: KILL file, LAN rule, and, after scores are built, a held lease or a pending wait |
+| score | `A^0.6 × U^0.4 × H` for a ranked harness, rounded to 4 decimal places. When `ranked` is non-empty and every scored row is `config-gap`, `route()` replaces that product with `A^0.6 × H` and sets `basis` to `ability-only`. Otherwise `basis` is `usage`. One config-gap harness keeps U = 0, so its score is 0 when A is not null |
+| ability (A) | the value for a harness and task type in `capability-map.json`. The map's numbers are not on file. Null A is a null score |
+| usage headroom (U) | the usage term of the score. Remaining percent comes from `<usage-dir>/<harness>.json`. The waste-term reset can come from the usage ledger (`latest_reset`). Unknown, or a snapshot older than 24 h, is 0.3. Age over 6 h and at or under 24 h multiplies U by 0.5 (`stale`). A writer config-gap is U = 0. U is not clamped to 1. The printed row rounds U to 3 decimal places |
+| health (H) | 1.0 for a harness that is still ranked, including half-open with no live probe. An open breaker skips that harness. It is not scored, and H is not set to 0 |
+| breaker | a per-harness record in `<state-dir>/health.json`. On the density breaker, three consecutive failures, or five failure timestamps inside 3600 s, open it. The opened breaker test does not assert 3600. It drops a stamp 4000 s older. A failure while half-open opens on that failure. `failed_hold:usage` waits 5, 10, 20, 40, then 60 s. `timed_out` waits 30 s. Any other failure class, including `failed_retryable`, waits 300 s. `clutch` uses one 300 s `flat_s` for every class. After `until`, `route()` ranks the harness at H 1.0 and does not take the probe lock. A held probe skips it. The explanation code is `half-open busy`. The breaker test's skip why is `breaker half-open probe busy`. A `done` while `until` is still in the future does not close it |
+| reserve floor | skips on the tightest allowance fraction of the newest parsed usage-ledger row, else the snapshot percent with no 24 h cutoff. Density and clutch and nourhelmi use 0.10 and compare `le` (remaining equal to the floor skips). nidhi-shared uses 0.40 and compare `lt` (equality stays). Unknown remaining is `keep` on density, clutch, and nourhelmi, except nourhelmi sets `cursor` to `exclude`. nidhi-shared uses `exclude` for unknown remaining. The number lives in `densityrouter.defaults.json`, not in the machine config and not in `caps.json`. The `0.4` in the score is the usage exponent, not a floor |
+| profile | the bundle named by `routing.profile`: `density`, `clutch`, `nidhi-shared`, `nourhelmi`, or `custom`. Missing or empty selects `density`. Numbers live in the defaults file. `custom` is absent until `write_custom`. The machine config does not restate the floor. Stuffing a floor or a breaker length into the machine config has no effect |
+| control page | the opened code writes a profile with `set_routing_profile` and `write_custom`, and it adds, edits, and removes harnesses. The page's bind address and port are not on file |
+| zone | a band of remaining percent. The percent is the ledger allowance, with no age cutoff, else a snapshot `remaining_pct` whose `read_at` is 24 h old or newer. On the density bands, green is 70 or more, yellow is from 40 up to 70, orange is from 20 up to 40, and red is below 20. Green has no effect. Yellow and orange stay ranked, write one alert, and set `ceiling`. Red skips unless the waste term is active |
+| ceiling | `yellow` or `orange` on a ranked harness. It removes that harness's effort word and adds no flag. Green has no `ceiling` key. Red with the waste term active has no `ceiling` key |
+| effort | a word on a ranked harness for this packet (`medium` or `high`, a dict word, or a packet `Effort:` / `Difficulty:` word). It does not change `task_type`, rank, or score. A dict word is `stored` on that harness only. A packet `Effort:` or `Difficulty:` word is `stored` on every ranked harness that has no dict word. `build_argv` inserts `--effort` and that word immediately before the first `-p` for `grok-build` when the word is non-empty, and for `agy-gemini` only when the word is `low`, `medium`, `high`, `xhigh`, or `max`. A template with no `-p` does not get the pair. `cursor` never gets it. `harness_call.call` rebuilds argv with no effort only when argv is omitted. `live.py`, when the active profile `effort_sent` is true and the ranked row has a non-empty effort word, calls `build_argv(harness, text, word)` and passes that argv. `grok-build` uses the persistent session only when that word is absent. When the word is present, grok uses the argv path. The session prompt does not paste `--effort`. Yellow and orange clip the word off the row |
+| waste term | `eu > 0` and `prox > 0`, from the snapshot burn and the time to reset. It is the only reason a red zone stays ranked. It does not keep a pool that is under the reserve floor |
 | fallback | trying the next ranked candidate after a retryable status |
-| fallback order | the order of route candidates in the config file, used on an exact tie or when every score is unknown |
-| pin | `--harness <h>`: run only that harness; no fallback |
-| dry run | a run that checks and ranks but sends nothing (`dispatch --dry-run`, or `live.py` while live is off) |
-| live | the mode in which the router calls a harness: `DISPATCH_LIVE=1` or `<state-dir>/LIVE` |
-| offline | the default mode: no calls |
-| approval | a GO ledger line naming the packet file and its sha12 |
-| GO ledger | the markdown file that holds approvals |
-| RUNS file | the TSV file that must list the packet |
+| fallback order | the file order of `"route": true` harnesses. Used on a tie (`|score difference| < 1e-9` on scores rounded to 4 decimal places) or when every score is unknown. On the ability-only path a tie uses the lowest usage-counter count, then file order. It is not a hardcoded Grok, Cursor, AGY order |
+| pin | `--harness <h>` asks to run only that harness. `check_pin` on an open breaker is refused. The `--harness` help string says a refusal exits 7. `check_pin` is not in the opened files. No opened function calls `sys.exit(7)` |
+| dry run | `dispatcher.py dispatch --dry-run`. It checks GO, RUNS, and rank, and it cannot send. Exit 0 only when the GO line exists, the RUNS row exists, and `ranked` is non-empty. Otherwise exit 2 and status `HOLD` |
+| live | `dispatcher.py live` imports `live.py` and exits with that module's code. What `live.py` returns is not on file. The `live` help string says the caller is offline unless env `DISPATCH_LIVE` is exactly `1`. No opened function reads that variable. A `<state-dir>/LIVE` file is not in the opened files |
+| offline | `dispatch` has no send path. It requires `--dry-run` |
+| approval | a GO ledger line: the substring `\| GO \|`, the first 12 hex characters of the packet SHA-256 (not as a prefix or suffix of a longer hex run), and the packet basename. The `.md` suffix on that name is optional |
+| GO ledger | the markdown file that holds approvals. `dry_run` checks it. `route-choose` does not |
+| RUNS file | the TSV file of which some line must contain the packet path or the packet basename. `dry_run` checks it. `route-choose` does not |
 | sha12 | the first 12 hex characters of a file's SHA-256 |
-| lease | a file that marks a job as in flight so no second router takes it |
-| KILL file | the emergency stop file; every command checks it first and exits 3 |
-| usage read | one capture of a CLI's own `/usage` screen |
-| usage snapshot | the per-harness JSON file in the usage dir used for scoring |
-| usage ledger | the JSONL file with one row per live call |
-| pool | the usage allowance a harness draws from |
-| label | a config value shown in output that never affects routing |
-| redaction | masking of secrets in all output; a packet that contains one is refused (exit 8) |
-| HOLD | a check failed and nothing was sent |
-| PENDING | an async harness accepted the job; the result arrives later as a receipt file |
-| NOT_DISPATCHED | the harness has no `invoke` command |
+| lease | `<state-dir>/leases/<job>.json`. Default TTL is 600 s. A different owner cannot take it while it is live. The same owner string deletes it and acquires it again. A receipt that passes `_receipt_frees` also frees it. `route(job=...)` then clears `ranked` |
+| pending wait | `<state-dir>/pending/<job>.json` while `pending_held` is true. `route()` treats it like a held lease. No opened function writes `status: done` back to this file |
+| KILL file | `$DISPATCH_KILL`, else `<code-dir>/KILL`. `check_kill` exits 3 when it exists |
+| usage read | one capture of a CLI's own `/usage` screen. States are `read`, `parse_failed`, `read_error`, or `unknown`. The opened reader does not set `read_failed` |
+| usage snapshot | the per-harness JSON file in the usage dir. `usage_for` reads remaining percent from that file. The waste-term reset can come from the usage ledger. Reserve and zone remaining do not use the snapshot first |
+| usage ledger | the JSONL file, `$USAGE_LEDGER` or `<state-dir>/usage-ledger.jsonl`. Reserve and zone read the newest parsed row before the snapshot. One failed pre or post read still appends a row |
+| pool | the config `pool` string. The opened code does not merge two harnesses onto one meter. A log-only pool is logged and is not routed |
+| basis | `usage`, or `ability-only` when `ranked` is non-empty and every scored row is `config-gap`. Decided before a lease wipe. The phase note that says "ability alone" is the U = 0.3 path, not this basis |
+| label | a config value shown in output that has no effect on rank: `owner`, `off`, `account`, `subscription`, `desktop_only`, `host`, `route_via`, `usage.source`, `usage.report_step`. Printed `host` and `route_via` use the capability map when that value is truthy. Where the process runs is only `run_host` |
+| redaction | masking of secrets on some output. `dispatch --dry-run` redacts its JSON. `route-choose`, `usage-snapshot`, `capmap`, and `adapters` do not. Sync `call` does not scan the packet before it builds the argv. Async submit can return `REFUSED`. No opened file calls `sys.exit(8)` |
+| HOLD | dry-run status when GO, RUNS, or a non-empty `ranked` is missing. Exit 2. Nothing was sent |
+| PENDING | an async harness wrote a pending record. `PENDING` writes no health. The process exit code for that return is not on file |
+| NOT_DISPATCHED | no invoke template, or a template is set and the bin does not resolve. Reason `no invoke path on this host`. No health write. Unpinned routing walks past it. `WALK_STATUSES` does not include this status; the walker was not opened, so that walk sentence is not confirmed by a caller in the opened files |
+| config-gap | usage state when the snapshot file is absent and `usage_writer` would report the declarations unset. U = 0. It is not a reserve skip. A ledger allowance percent can still set a zone and a reserve fraction |
+| effort_sent | policy flag. Density ships it true. clutch, nidhi-shared, nourhelmi, and custom keep it false. `normalize_profile` cannot store true. `build_argv` does not read this flag. It adds `--effort` only when its `effort` argument is a non-empty string, immediately before the first `-p`, under the harness rules in the effort row. `harness_call.call` rebuilds argv with no effort only when argv is omitted. When this flag is true and the ranked row has a non-empty effort word, `live.py` calls `build_argv(harness, text, word)` and passes that argv. `grok-build` uses the persistent session only when that word is absent. When the word is present, grok uses the argv path. The session prompt does not paste `--effort`. |
 
 ## Style
 - State what the code does. Do not describe how it used to behave, how good it is, or what is planned.

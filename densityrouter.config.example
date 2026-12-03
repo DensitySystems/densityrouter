@@ -61,8 +61,8 @@
    },
    "owner": "<owner>",
    "off": "KILL file",
-   "desktop_only": false,
-   "host": "<host-label>",
+   "desktop_only": true,
+   "host": "<desktop-host-name>",
    "route_via": "<label>",
    "account": "<login label>",
    "subscription": "<plan name>",
@@ -134,7 +134,7 @@
    "pool": "agy-gemini",
    "usage": {
     "parser": "agy",
-    "primary": "<agy meter name>.weekly",
+    "primary": "gemini_4_argon.weekly",
     "source": "agy (interactive) /usage",
     "report_step": 0.01,
     "reset_tz_source": "printed relative 'Refreshes in Hh Mm', added to the read time (router host clock)",
@@ -152,26 +152,17 @@
  },
  "lan": {
   "_doc": "A packet whose declared Objective/Hosts names a LAN host role from paths.ip_schema goes ONLY to this harness (hard rule). null = LAN work is never routed.",
-  "harness": null
+  "harness": "grok-build"
  },
  "log_only_pools": {
   "_doc": "Usage pools that are logged but never routed, e.g. {\"<pool-name>\": {\"pool\": \"<pool-name>\"}}. Empty by default."
  },
+ "routing": {
+  "_doc": "Selects one profile from densityrouter.defaults.json. The numbers stay in that file. Unset means density.",
+  "profile": "density"
+ },
  "ssh": {
   "_doc": "Used only by harnesses whose run_host.mode is ssh. bin: ssh client (name on PATH or absolute path).",
   "bin": "ssh"
- },
- "decision": {
-  "_doc": "Operational bindings the front reads. go_runs_gate required keeps today's GO and RUNS check. routing rules are not here.",
-  "go_runs_gate": "required",
-  "health.cooldown_s": null,
-  "lock_wait_s": 5,
-  "backends_verified": false,
-  "max_wait_s": 900,
-  "panel_on_ws1": "absent",
-  "enforce_install": false
- },
- "routing": {
-  "_doc": "Empty on purpose. The router does not read this object. Any content is refused."
  }
 }

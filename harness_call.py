@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Harness call: runs one harness CLI. Standard library only.
+"""Harness test-call contract (phase D/E prep). Clean-room, stdlib only.
 Called by the router (live.py) to run one harness CLI; it never calls any other agent or service.
 Every call: KILL first -> subprocess with hard timeout (default 60 s) -> exit map -> redaction.
-Caps: per-harness test_call_cap from caps.json never refuses a call; missing, null, 0, or a positive cap is no ceiling. Cursor via cursor-agent absolute path."""
+Caps: per-harness test_call_cap from caps.json never refuses a call; missing, null, 0, or a positive cap is no ceiling (l281). Cursor via cursor-agent absolute path."""
 import hashlib, json, os, subprocess, sys, time
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -10,7 +10,8 @@ import dispatcher as D
 import drconfig as C
 
 def _cap(v):
-    """caps.json test_call_cap: missing, null, 0 or unparsable = no ceiling (None). Only a positive int ceilings."""
+    """caps.json test_call_cap: missing, null, 0 or unparsable = no ceiling (None). Only a positive int ceilings.
+    GATE-LOG l281 (owner t1028u "NO LIMITS")."""
     try: v = int(v) if v is not None else None
     except (TypeError, ValueError): return None
     return v if v and v > 0 else None
@@ -76,15 +77,37 @@ def agent_guard(which=None):
     real = os.path.realpath(w)
     ok = "/.grok/" in real and os.path.basename(real).startswith(GROK_AGENT_MARK)
     return {"ok": ok, "agent": w, "resolves": real, **({} if ok else {"issue": "agent does not resolve to Grok Build"})}
-def build_argv(harness, packet_text):
-    """Pure: copy the invoke template and put packet_text in every prompt slot. None if no template."""
+# agy --effort accepts only these words. grok --effort takes any non-empty word. cursor has no flag.
+_AGY_EFFORT = ("low", "medium", "high", "xhigh", "max")
+def _effort_pair(harness, effort):
+    """('--effort', word) or () . Never --mode, --force, --yolo, or -f."""
+    if not isinstance(effort, str) or effort == "": return ()
+    if harness == "grok-build": return ("--effort", effort)
+    if harness == "agy-gemini" and effort in _AGY_EFFORT: return ("--effort", effort)
+    return ()
+def build_argv(harness, packet_text, effort=None):
+    """Pure: copy the invoke template and put packet_text in every prompt slot. None if no template.
+
+    effort is optional. Omitted, None, or '' leaves the list unchanged. A non-empty word is
+    '--effort' and that word immediately before -p for grok-build, and for agy-gemini only
+    when the word is low, medium, high, xhigh, or max. -p consumes the next token, so the
+    pair is never between -p and the packet. cursor never gets it.
+    """
     tmpl = INVOKE.get(harness)
     if tmpl is None: return None
-    return [packet_text if a == PROMPT else a for a in tmpl]
+    pair = _effort_pair(harness, effort)
+    out = []
+    placed = False
+    for a in tmpl:
+        if a == "-p" and pair and not placed:
+            out.extend(pair)
+            placed = True
+        out.append(packet_text if a == PROMPT else a)
+    return out
 FORBIDDEN_ARGS = {"--dangerously-skip-permissions", "--mode", "--force", "--yolo", "-f"}
 import re, shlex
 def forbidden(argv):
-    """Parsed/prefix matching. Catches --mode=auto, '--mode auto', --dangerously-skip-permissions=true,
+    """CA N1: parsed/prefix matching. Catches --mode=auto, '--mode auto', --dangerously-skip-permissions=true,
     unambiguous abbreviations (--mod, --dangerously), and flags hidden inside one combined argv string.
     -f is an exact token. --force and --yolo use the same prefix and =value rule. A -- separator stops
     scanning: later argv tokens are packet text and are not flags."""
@@ -120,9 +143,8 @@ def bump(h):
 
 def exit_map(rc, timed_out, out):
     if timed_out: return "timed_out"
-    low = (out or "").lower()
-    # A finished reply (exit 0) is done even if it contains a quota word.
-    if rc not in (0, None) and any(q in low for q in QUOTA_HINTS): return "failed_hold:usage"
+    low = out.lower()
+    if any(q in low for q in QUOTA_HINTS): return "failed_hold:usage"
     if rc == 0: return "done"
     if rc in (124, 137, -9, -15): return "cancelled"
     if rc in (126, 127): return "failed_hold:not_installed"
@@ -135,24 +157,9 @@ def read_health(path=None):
     return D.read_health(path)
 
 def record_health(harness, status, now=None):
-    """Write {class, ts} for done and failure classes. Anything else leaves the file as it is.
-    Atomic tmp + os.replace. Does not run a subprocess."""
-    if status != "done" and status not in FAIL_CLASSES:
-        return None
-    now = time.time() if now is None else float(now)
-    path = D.health_path()
-    data = D.read_health(path)
-    data[harness] = {"class": status, "ts": now}
-    parent = os.path.dirname(path)
-    if parent:
-        os.makedirs(parent, exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(data, f)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
-    return data[harness]
+    """Write the breaker row for done and failure classes. Anything else leaves the file as it is.
+    Locked replace. Does not run a subprocess."""
+    return D.commit_health(harness, status, now=now)
 
 def _record_stale_once(harness, deadline):
     """Record STALE at the deadline, the moment the job became stale.
@@ -213,34 +220,6 @@ def poll_async(job, now=None):
 
 def cap_label(h): c = CAPS.get(h); return f"{used(h)}/{c if c else 'none'}"
 
-_REAL_RUN = subprocess.run
-
-def _invoke(argv, timeout, cwd):
-    """Run argv. A test that replaces subprocess.run keeps that mock.
-
-    The real runner starts a new session and, on timeout, kills the process group.
-    """
-    if subprocess.run is not _REAL_RUN:
-        try:
-            p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, cwd=cwd, stdin=subprocess.DEVNULL, start_new_session=True)
-            return p.returncode, p.stdout or "", p.stderr or "", False
-        except subprocess.TimeoutExpired as e:
-            out = (e.stdout or b"")
-            out = out.decode() if isinstance(out, bytes) else (out or "")
-            return None, out, "", True
-    import signal
-    p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
-                         cwd=cwd, start_new_session=True, text=True)
-    try:
-        out, err = p.communicate(timeout=timeout)
-        return p.returncode, out or "", err or "", False
-    except subprocess.TimeoutExpired:
-        try: os.killpg(p.pid, signal.SIGKILL)
-        except (ProcessLookupError, OSError): pass
-        try: out, err = p.communicate()
-        except Exception: out, err = "", ""
-        return None, out or "", err or "", True
-
 def call(harness, argv=None, timeout=None, cwd=None, job=None, receipt=None, packet=None):
     if timeout is None: timeout = HARNESS_TIMEOUT.get(harness, TIMEOUT)
     D.check_kill()
@@ -261,23 +240,18 @@ def call(harness, argv=None, timeout=None, cwd=None, job=None, receipt=None, pac
         return {"harness": harness, "status": "failed_hold:not_installed", "reason": f"cursor-agent missing at {argv[0]}", "agent_guard": guard}
     bump(harness); t0 = time.time(); timed_out = False
     try:
-        rc, out, err, timed_out = _invoke(C.wrap(harness, argv), timeout, cwd)
+        p = subprocess.run(C.wrap(harness, argv), capture_output=True, text=True, timeout=timeout, cwd=cwd, stdin=subprocess.DEVNULL)
+        rc, out, err = p.returncode, p.stdout, p.stderr
+    except subprocess.TimeoutExpired as e:
+        timed_out, rc = True, None
+        out = (e.stdout or b"").decode() if isinstance(e.stdout, bytes) else (e.stdout or "")
+        err = ""
     except FileNotFoundError:
-        rc, out, err, timed_out = 127, "", "not found", False
-    body = (out or "") + (err or "")
-    if D.exact_secret_hit(body):
-        status = "secret_refused"
-        out, err = "", ""
-    else:
-        status = exit_map(rc, timed_out, body)
-    auth = "not_authed" if harness == "cursor" and rc not in (0, None) and "not logged in" in ((out or "") + (err or "")).lower() else None
+        rc, out, err = 127, "", "not found"
+    status = exit_map(rc, timed_out, out + err)
+    auth = "not_authed" if harness == "cursor" and rc not in (0, None) and "not logged in" in (out + err).lower() else None
     record_health(harness, status)
-    try:
-        clean, hits = D.redact({"stdout": (out or "")[-2000:], "stderr": (err or "")[-2000:]})
-    except Exception as ex:
-        return {"harness": harness, "argv0": os.path.basename(argv[0]), "rc": rc, "status": "internal_error",
-                "error_class": type(ex).__name__, "secs": round(time.time() - t0, 2), "calls_used": used(harness),
-                "redaction_hits": 0, "stdout": "", "stderr": ""}
+    clean, hits = D.redact({"stdout": out[-2000:], "stderr": err[-2000:]})
     return {"harness": harness, "argv0": os.path.basename(argv[0]), "rc": rc, "status": status,
             "secs": round(time.time() - t0, 2), "calls_used": used(harness), "redaction_hits": hits, **({"agent_guard": guard} if guard else {}), **({"reason": "cursor-agent not logged in"} if auth else {}), **clean}
 

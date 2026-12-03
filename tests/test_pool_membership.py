@@ -5,14 +5,14 @@ Run: python3 tests/test_pool_membership.py
 import hashlib, json, os, shutil, subprocess, sys, tempfile, unittest
 from datetime import datetime, timezone
 sys.dont_write_bytecode = True
-import os as _os; _os.environ["DENSITYROUTER_CONFIG"] = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"); assert _os.environ["DENSITYROUTER_CONFIG"].endswith(_os.path.join("fixtures", "test.config"))
+import os as _os; _os.environ.setdefault("DENSITYROUTER_CONFIG", _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"))
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); sys.path.insert(0, ROOT)
 import dispatcher as D, harness_call as HC
 
 CAPS_SHA_PREFIX = "02a81b2eb0a8"
 THREE = ["grok-build", "cursor", "agy-gemini"]
-CODE = "Objective: fix the script.\nPlacement: local\n"
-REFACTOR = "Objective: repo-wide refactor of the modules.\nPlacement: local\n"
+CODE = "Objective: fix the script.\nPlacement: box\n"
+REFACTOR = "Objective: repo-wide refactor of the modules.\nPlacement: box\n"
 LAN = "Objective: fix the script.\nPlacement: LAN\n"
 
 
@@ -161,7 +161,7 @@ class PoolMembership(unittest.TestCase):
         self.assertEqual(got["argv0"], "cursor-agent")
         self.assertEqual(ran, [[fake, "-p", "--trust", "--output-format", "text", "--", CODE]])
         self.assertEqual(seen, [("cursor", CODE)])
-        self.assertFalse(HC.CAPS["cursor"])  # no cap = no ceiling
+        self.assertFalse(HC.CAPS["cursor"])  # l281: no cap = no ceiling
 
     def test_pool_is_exactly_three(self):
         caps = self._temp_caps()

@@ -1,0 +1,1009 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Routing control</title>
+<style>
+  /* Satoshi, the DensityForge face. Same files the site serves at /fonts/satoshi/. */
+  @font-face {
+    font-family: "Satoshi";
+    src: url("/fonts/satoshi/Satoshi-Regular.woff2") format("woff2");
+    font-weight: 400;
+    font-style: normal;
+    font-display: swap;
+  }
+  @font-face {
+    font-family: "Satoshi";
+    src: url("/fonts/satoshi/Satoshi-Medium.woff2") format("woff2");
+    font-weight: 500;
+    font-style: normal;
+    font-display: swap;
+  }
+  @font-face {
+    font-family: "Satoshi";
+    src: url("/fonts/satoshi/Satoshi-Bold.woff2") format("woff2");
+    font-weight: 700;
+    font-style: normal;
+    font-display: swap;
+  }
+  /* DensityForge brand (Obsidian Forge). Page stage is the homepage #0f1316. */
+  :root {
+    --color-bg: #0f1316;
+    --color-fg: #F4F4F5;
+    --color-muted: #A3A3A3;
+    --color-border: #27272A;
+    --color-surface: #121212;
+    --color-card: #18181B;
+    --color-accent: #D97757;
+    --color-accent-hover: #C4684A;
+    --color-on-accent: #ffffff;
+    --color-input-bg: #18181B;
+    --color-input-fg: #F4F4F5;
+    --color-input-border: #3F3F46;
+    --color-success: #22c55e;
+    --color-warning: #f59e0b;
+    --color-danger: #ef4444;
+    --color-orange: #E07A3D;
+    --font-family: "Satoshi", "Inter", system-ui, -apple-system, sans-serif;
+    --radius: 8px;
+    --button-radius: 6px;
+    --button-padding: 0.25rem 0.5rem;
+    --button-font-weight: 600;
+    --shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--color-bg); color: var(--color-fg); color-scheme: dark; }
+  body {
+    font-family: var(--font-family);
+    font-size: 0.9375rem;
+    line-height: 1.55;
+    min-height: 100vh;
+  }
+  header, main, footer, nav { width: min(1250px, calc(100% - 2.5rem)); margin-left: auto; margin-right: auto; }
+  header {
+    padding: 1.5rem 0 0.75rem;
+    display: flex;
+    justify-content: space-between;
+    gap: 1rem;
+    align-items: end;
+    border-bottom: 1px solid var(--color-border);
+  }
+  h1 {
+    font-family: var(--font-family);
+    font-weight: 600;
+    font-size: 2rem;
+    letter-spacing: -0.02em;
+    line-height: 1.15;
+    margin: 0;
+  }
+  .lede { margin: 0.35rem 0 0; color: var(--color-muted); max-width: 46rem; font-size: 0.9rem; }
+  .active-pill {
+    border: 1px solid var(--color-accent);
+    color: var(--color-accent);
+    background: color-mix(in srgb, var(--color-accent) 12%, transparent);
+    padding: var(--button-padding);
+    border-radius: var(--button-radius);
+    white-space: nowrap;
+    font-size: 0.875rem;
+    font-weight: var(--button-font-weight);
+  }
+  section { margin: 1.25rem 0; }
+  h2 {
+    font-size: 0.95rem;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: var(--color-fg);
+    margin: 0 0 0.5rem;
+  }
+  .presets { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0.75rem; }
+  .preset, .panel, .locked, .try {
+    background: var(--color-card);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+  }
+  .preset { padding: 1rem; display: flex; flex-direction: column; gap: 0.65rem; min-height: 148px; }
+  .preset.on { box-shadow: inset 0 0 0 1px var(--color-accent); }
+  .preset b { font-size: 1.25rem; font-weight: 600; letter-spacing: -0.02em; }
+  .preset p { margin: 0; color: var(--color-muted); font-size: 0.85rem; flex: 1; }
+  .row { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+  button, .seg label, nav a {
+    font: inherit;
+    font-size: 0.875rem;
+    font-weight: var(--button-font-weight);
+    color: var(--color-fg);
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--button-radius);
+    padding: var(--button-padding);
+    cursor: pointer;
+    text-decoration: none;
+    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  }
+  button.primary {
+    background: var(--color-accent);
+    color: var(--color-on-accent);
+    border-color: transparent;
+  }
+  button.primary:hover:not(:disabled) { background: var(--color-accent-hover); }
+  button:disabled, input:disabled, select:disabled { opacity: 0.55; cursor: not-allowed; }
+  button:focus-visible, input:focus-visible, select:focus-visible, nav a:focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+  .layout { display: grid; grid-template-columns: 1.4fr 0.8fr; gap: 0.75rem; }
+  .panel, .try, .locked { padding: 0.75rem 1rem 1rem; }
+  .field { margin: 0.875rem 0; }
+  .field > span, legend { display: block; margin-bottom: 0.35rem; color: var(--color-muted); font-size: 0.85rem; }
+  .seg { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+  .seg input { position: absolute; opacity: 0; pointer-events: none; }
+  .seg label { display: inline-block; }
+  .seg label:has(input:checked) {
+    border-color: var(--color-accent);
+    color: var(--color-accent);
+    background: color-mix(in srgb, var(--color-accent) 12%, transparent);
+  }
+  .seg label input { position: static; opacity: 0; width: 0; height: 0; }
+  .nums { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+  label.num { display: flex; flex-direction: column; gap: 0.25rem; color: var(--color-muted); font-size: 0.8rem; }
+  input[type="number"], input[type="text"], select {
+    width: 100%;
+    background: var(--color-input-bg);
+    color: var(--color-input-fg);
+    border: 1px solid var(--color-input-border);
+    border-radius: var(--button-radius);
+    padding: 0.35rem 0.55rem;
+    font: inherit;
+    font-variant-numeric: tabular-nums;
+  }
+  input[type="number"] { width: 7.5rem; }
+  input[type="range"] { width: min(360px, 100%); accent-color: var(--color-accent); }
+  #floor-read { color: var(--color-accent); margin-left: 0.5rem; font-variant-numeric: tabular-nums; font-weight: 600; }
+  .hint { color: var(--color-muted); font-size: 0.8rem; margin: 0.35rem 0 0; line-height: 1.45; }
+  .bar { display: flex; height: 0.65rem; border-radius: var(--button-radius); overflow: hidden; margin: 0.5rem 0 0.25rem; }
+  .bar i { display: block; height: 100%; }
+  .bar .red { background: var(--color-danger); }
+  .bar .orange { background: var(--color-orange); }
+  .bar .yellow { background: var(--color-warning); }
+  .bar .green { background: var(--color-success); }
+  .harness { display: grid; grid-template-columns: 120px 1fr; gap: 0.5rem; align-items: center; margin: 0.5rem 0; }
+  .try strong { font-size: 1.35rem; font-weight: 600; letter-spacing: -0.02em; display: block; margin-top: 0.5rem; }
+  .locked li { margin: 0.35rem 0; }
+  .savebar {
+    position: sticky;
+    bottom: 0;
+    display: flex;
+    justify-content: space-between;
+    gap: 0.75rem;
+    align-items: center;
+    padding: 0.75rem 0 1rem;
+    background: var(--color-bg);
+    border-top: 1px solid var(--color-border);
+  }
+  .error { color: var(--color-danger); min-height: 1.2em; }
+  .check { display: flex; gap: 0.5rem; align-items: center; }
+  footer { color: var(--color-muted); font-size: 0.8rem; padding-bottom: 1.5rem; }
+  nav { margin-top: 0.75rem; display: flex; flex-wrap: wrap; gap: 0.5rem; }
+  html[data-view="routing"] nav a[data-view="routing"],
+  html[data-view="stats"] nav a[data-view="stats"],
+  html[data-view="harnesses"] nav a[data-view="harnesses"] {
+    background: var(--color-accent);
+    color: var(--color-on-accent);
+    border-color: transparent;
+  }
+  html[data-chrome="off"] nav,
+  html[data-chrome="off"] footer { display: none; }
+  main [data-view-panel] { display: none; }
+  html[data-view="routing"] main [data-view-panel="routing"],
+  html[data-view="stats"] main [data-view-panel="stats"],
+  html[data-view="harnesses"] main [data-view-panel="harnesses"] { display: block; }
+  .stats, .manage { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 0.75rem; }
+  #hash-kpi { max-width: 360px; }
+  #hash-kpi strong { font-size: 1.35rem; font-weight: 600; letter-spacing: -0.02em; display: block; margin: 0.35rem 0; }
+  .stat b, .bot b { font-size: 1.25rem; font-weight: 600; letter-spacing: -0.02em; }
+  .meter { height: 0.45rem; border-radius: var(--button-radius); background: var(--color-surface); overflow: hidden; grid-column: 1 / -1; }
+  .meter i { display: block; height: 100%; background: var(--color-accent); }
+  .meter-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.5rem 0.75rem; margin-top: 0.75rem; align-items: baseline; }
+  .meter-row > span:nth-child(2) { white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .add-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0.75rem; align-items: end; }
+  .bot { display: flex; flex-direction: column; gap: 0.65rem; }
+  @media (max-width: 860px) {
+    .presets, .layout { grid-template-columns: 1fr; }
+    header { flex-direction: column; align-items: start; }
+  }
+</style>
+<script>
+(function () {
+  var path = location.pathname.replace(/\/+$/, "") || "/";
+  document.documentElement.dataset.view = path.endsWith("/stats") ? "stats" : path.endsWith("/harness") ? "harnesses" : "routing";
+  if (new URLSearchParams(location.search).get("chrome") === "0") document.documentElement.dataset.chrome = "off";
+})();
+</script>
+</head>
+<body>
+<header>
+  <div>
+    <h1 id="page-title">Routing</h1>
+    <p class="lede" id="page-lede">One defaults file holds the numbers. This page switches the active preset, or saves a manual adjustment as the custom profile.</p>
+  </div>
+  <div class="active-pill" id="active-pill">Loading</div>
+</header>
+<nav>
+  <a data-href="/" data-view="routing" href="/">Routing</a>
+  <a data-href="/stats" data-view="stats" href="/stats">Stats</a>
+  <a data-href="/harness" data-view="harnesses" href="/harness">Harnesses</a>
+</nav>
+<script>
+(function () {
+  var base = document.documentElement.dataset.panelBase || "";
+  var chrome = new URLSearchParams(location.search).get("chrome") === "0" ? "?chrome=0" : "";
+  document.querySelectorAll("nav a[data-href]").forEach(function (link) {
+    link.setAttribute("href", base + link.getAttribute("data-href") + chrome);
+  });
+})();
+</script>
+<main>
+<div data-view-panel="routing">
+  <section>
+    <h2>Presets</h2>
+    <div class="presets" id="presets"></div>
+  </section>
+  <div class="layout">
+    <div>
+      <section class="panel" id="form">
+        <h2 id="levers-title">Levers</h2>
+        <div class="field">
+          <label class="check"><input type="checkbox" id="floor-on"> Reserve floor</label>
+          <input type="range" id="floor" min="0" max="100" step="1" value="10">
+          <span id="floor-read">10%</span>
+          <p class="hint">Off leaves every remaining percent ranked at this gate. On skips at the percent, using the equality rule below.</p>
+        </div>
+        <div class="field">
+          <span>When remaining meets the floor</span>
+          <div class="seg" id="compare">
+            <label><input type="radio" name="compare" value="le"> At or under skips</label>
+            <label><input type="radio" name="compare" value="lt"> Only under skips</label>
+          </div>
+        </div>
+        <div class="field">
+          <span>Unknown remaining</span>
+          <div class="seg" id="unknown">
+            <label><input type="radio" name="unknown" value="keep"> Keep the harness ranked</label>
+            <label><input type="radio" name="unknown" value="exclude"> Skip the harness</label>
+          </div>
+        </div>
+        <div class="field" id="per-harness"></div>
+        <div class="field">
+          <span>Breaker</span>
+          <div class="nums">
+            <label class="num">Consecutive <input type="number" id="consecutive" min="1" max="20" step="1"></label>
+            <label class="num">In the hour <input type="number" id="hourly" min="1" max="100" step="1"></label>
+            <label class="num">Hour window, seconds <input type="number" id="hour" min="60" max="86400" step="60"></label>
+          </div>
+        </div>
+        <div class="field">
+          <span>Cooldown</span>
+          <div class="seg" id="cooldown">
+            <label><input type="radio" name="cooldown" value="class"> By failure class</label>
+            <label><input type="radio" name="cooldown" value="flat"> One length</label>
+          </div>
+        </div>
+        <div class="field" id="class-fields">
+          <div class="nums">
+            <label class="num">Usage 1 <input type="number" id="lad0" min="1" max="3600"></label>
+            <label class="num">Usage 2 <input type="number" id="lad1" min="1" max="3600"></label>
+            <label class="num">Usage 3 <input type="number" id="lad2" min="1" max="3600"></label>
+            <label class="num">Usage 4 <input type="number" id="lad3" min="1" max="3600"></label>
+            <label class="num">Usage cap <input type="number" id="lad4" min="1" max="3600"></label>
+            <label class="num">Timeout <input type="number" id="timed" min="1" max="3600"></label>
+            <label class="num">Other <input type="number" id="other" min="1" max="3600"></label>
+          </div>
+        </div>
+        <div class="field" id="flat-fields">
+          <label class="num">Seconds <input type="number" id="flat" min="1" max="3600"></label>
+        </div>
+        <div class="field">
+          <span>Zones, remaining percent</span>
+          <div class="bar" id="bar" aria-hidden="true"><i class="red"></i><i class="orange"></i><i class="yellow"></i><i class="green"></i></div>
+          <div class="nums">
+            <label class="num">Green from <input type="number" id="z-green" min="1" max="100"></label>
+            <label class="num">Yellow from <input type="number" id="z-yellow" min="1" max="100"></label>
+            <label class="num">Orange from <input type="number" id="z-orange" min="1" max="100"></label>
+          </div>
+          <p class="hint">Green is the top of yellow. Yellow is the top of orange. Below orange is red.</p>
+        </div>
+      </section>
+    </div>
+    <div>
+      <section class="try">
+        <h2>Try a remaining</h2>
+        <label class="num">Percent left <input type="number" id="sample" min="0" max="100" value="10"></label>
+        <strong id="verdict"></strong>
+        <p class="lede" id="sample-note"></p>
+      </section>
+      <section class="locked">
+        <h2>Held</h2>
+        <ul id="locked"></ul>
+      </section>
+    </div>
+  </div>
+  <div class="savebar">
+    <div>
+      <button type="button" id="adjust">Adjust as custom</button>
+      <button type="button" class="primary" id="save" disabled>Save custom</button>
+      <div class="error" id="error"></div>
+    </div>
+  </div>
+</div>
+<div data-view-panel="stats">
+  <section>
+    <h2>Subscriptions</h2>
+    <p class="lede" id="token-kpi">0 known tokens burned since starting.</p>
+    <p class="lede">Refresh adds a fresh usage-log entry. Each card reads the most recent entry.</p>
+    <div class="row">
+      <button type="button" id="refresh-logs">Refresh</button>
+      <button type="button" class="primary" id="read-usage">Read usage</button>
+    </div>
+    <p class="error" id="stats-error"></p>
+  </section>
+  <div class="stats" id="stats"></div>
+  <section>
+    <h2>Usage per hash</h2>
+    <p class="lede">KPIs for each hashed user. Choose one to see their total usage.</p>
+    <label class="num">Hashed user
+      <select id="hash-user"></select>
+    </label>
+    <article class="panel stat" id="hash-kpi">
+      <p>No hashed user yet.</p>
+    </article>
+  </section>
+</div>
+<div data-view-panel="harnesses">
+  <section class="panel" id="add-bot">
+    <h2>Add a bot</h2>
+    <form id="add-form" class="add-grid">
+      <label class="num">Name <input type="text" id="add-name" maxlength="41" autocomplete="off" spellcheck="false"></label>
+      <label class="num">Family
+        <select id="add-family">
+          <option value="grok">grok</option>
+          <option value="cursor">cursor</option>
+          <option value="agy">agy</option>
+        </select>
+      </label>
+      <label class="num">Account <input type="text" id="add-account" maxlength="80" autocomplete="off"></label>
+      <label class="num">Timeout seconds <input type="number" id="add-timeout" min="1" max="86400"></label>
+      <label class="num">Bin, optional <input type="text" id="add-bin" autocomplete="off" spellcheck="false"></label>
+      <label class="check"><input type="checkbox" id="add-route"> Route this bot</label>
+      <button type="submit" class="primary">Add bot</button>
+    </form>
+    <p class="hint">The new bot copies that family's command and /usage parser. Its plan and reset show up on Stats after a usage read. caps.json is left alone.</p>
+  </section>
+  <section>
+    <h2>Manage harnesses</h2>
+    <p class="error" id="harness-error"></p>
+    <div class="manage" id="harness-list"></div>
+  </section>
+</div>
+</main>
+<footer>Presets stay as they shipped. A usage read records /usage and does not send a prompt. caps.json stays unread by this page.</footer>
+<script>
+const $ = (id) => document.getElementById(id);
+function api(path) {
+  return (document.documentElement.dataset.panelBase || "") + path;
+}
+let state = null;
+let editing = false;
+let draftName = "density";
+
+function segValue(name) {
+  const node = document.querySelector('input[name="' + name + '"]:checked');
+  return node ? node.value : "";
+}
+function setSeg(name, value) {
+  document.querySelectorAll('input[name="' + name + '"]').forEach((node) => {
+    node.checked = node.value === value;
+  });
+}
+function num(id) { return Number($(id).value); }
+
+function policyFromForm() {
+  const floorOn = $("floor-on").checked;
+  const unknown = {};
+  document.querySelectorAll("[data-harness]").forEach((node) => {
+    const value = node.value;
+    if (value && value !== "inherit") unknown[node.dataset.harness] = value;
+  });
+  const breaker = { consecutive: num("consecutive"), hourly: num("hourly"), hour_s: num("hour") };
+  if (segValue("cooldown") === "flat") {
+    breaker.flat_s = num("flat");
+  } else {
+    breaker.usage_ladder_s = [0, 1, 2, 3, 4].map((i) => num("lad" + i));
+    breaker.timed_out_s = num("timed");
+    breaker.other_s = num("other");
+  }
+  return {
+    reserve_floor: floorOn ? num("floor") / 100 : null,
+    reserve_compare: segValue("compare"),
+    unknown_remaining: segValue("unknown"),
+    unknown_by_harness: unknown,
+    effort_sent: false,
+    breaker: breaker,
+    zones: { green: num("z-green"), yellow: num("z-yellow"), orange: num("z-orange") }
+  };
+}
+
+function fillForm(policy) {
+  const floor = policy.reserve_floor;
+  $("floor-on").checked = floor !== null && floor !== undefined;
+  $("floor").value = floor == null ? 10 : Math.round(floor * 100);
+  setSeg("compare", policy.reserve_compare || "le");
+  setSeg("unknown", policy.unknown_remaining || "keep");
+  const per = policy.unknown_by_harness || {};
+  document.querySelectorAll("[data-harness]").forEach((node) => {
+    node.value = per[node.dataset.harness] || "inherit";
+  });
+  const breaker = policy.breaker || {};
+  $("consecutive").value = breaker.consecutive;
+  $("hourly").value = breaker.hourly;
+  $("hour").value = breaker.hour_s;
+  const flat = breaker.flat_s != null;
+  setSeg("cooldown", flat ? "flat" : "class");
+  const ladder = breaker.usage_ladder_s || [5, 10, 20, 40, 60];
+  ladder.forEach((n, i) => { if ($("lad" + i)) $("lad" + i).value = n; });
+  $("timed").value = breaker.timed_out_s || 30;
+  $("other").value = breaker.other_s || 300;
+  $("flat").value = breaker.flat_s || 300;
+  const zones = policy.zones || { green: 70, yellow: 40, orange: 20 };
+  $("z-green").value = zones.green;
+  $("z-yellow").value = zones.yellow;
+  $("z-orange").value = zones.orange;
+  paint();
+}
+
+function setLocked(locked) {
+  document.querySelectorAll("#form input, #form select").forEach((node) => { node.disabled = locked; });
+  $("save").disabled = locked || !!(state && state.config_error);
+  $("adjust").disabled = !locked;
+  const title = $("levers-title");
+  if (title) title.textContent = editing ? "Levers · custom" : "Levers · " + draftName;
+  paint();
+}
+
+function paint() {
+  const floorOn = $("floor-on").checked;
+  const pct = num("floor");
+  $("floor-read").textContent = floorOn ? pct + "%" : "off";
+  $("floor").disabled = !floorOn || $("floor-on").disabled;
+  const flat = segValue("cooldown") === "flat";
+  $("class-fields").hidden = flat;
+  $("flat-fields").hidden = !flat;
+  const green = num("z-green"), yellow = num("z-yellow"), orange = num("z-orange");
+  const parts = $("bar").children;
+  parts[0].style.width = Math.max(orange, 0) + "%";
+  parts[1].style.width = Math.max(yellow - orange, 0) + "%";
+  parts[2].style.width = Math.max(green - yellow, 0) + "%";
+  parts[3].style.width = Math.max(100 - green, 0) + "%";
+  verdict();
+}
+
+function verdict() {
+  const left = num("sample");
+  const policy = policyFromForm();
+  const rem = left / 100;
+  let why = "stays ranked";
+  if (policy.reserve_floor != null) {
+    const hit = policy.reserve_compare === "lt" ? rem < policy.reserve_floor : rem <= policy.reserve_floor;
+    if (hit) why = "reserve-skips";
+  }
+  if (why === "stays ranked") {
+    const z = policy.zones;
+    if (left < z.orange) why = "red-skips, unless the waste term is active";
+    else if (left < z.yellow) why = "stays ranked, orange";
+    else if (left < z.green) why = "stays ranked, yellow";
+    else why = "stays ranked, green";
+  }
+  $("verdict").textContent = left + "% " + why;
+  const floor = policy.reserve_floor == null ? "no floor" : "floor " + Math.round(policy.reserve_floor * 100) + "%";
+  $("sample-note").textContent = floor + ". Unknown remaining is a separate lever and is not this sample.";
+}
+
+function blurb(policy) {
+  const floor = policy.reserve_floor == null ? "No floor" : Math.round(policy.reserve_floor * 100) + "% floor";
+  const cmp = policy.reserve_compare === "lt" ? "equality stays" : "equality skips";
+  const cool = policy.breaker.flat_s != null ? policy.breaker.flat_s + "s for every class" : "class cooldowns";
+  const per = policy.unknown_by_harness || {};
+  const names = Object.keys(per);
+  const unknown = names.length
+    ? names.map((name) => name + " unknown " + (per[name] === "exclude" ? "skips" : "stays")).join(", ")
+    : (policy.unknown_remaining === "exclude" ? "unknown skips" : "unknown stays");
+  return floor + ", " + cmp + ", " + unknown + ", " + cool + ".";
+}
+
+function renderCard(name, policy) {
+  const card = document.createElement("article");
+  card.className = "preset" + (draftName === name ? " on" : "");
+  const title = document.createElement("b");
+  title.textContent = name;
+  const copy = document.createElement("p");
+  copy.textContent = blurb(policy);
+  const button = document.createElement("button");
+  button.type = "button";
+  const inUse = state.active === name;
+  button.textContent = inUse ? "In use" : "Use";
+  button.disabled = inUse || !!state.config_error;
+  button.addEventListener("click", (event) => {
+    event.stopPropagation();
+    usePreset(name);
+  });
+  card.append(title, copy, button);
+  card.addEventListener("click", (event) => {
+    if (event.target.closest("button")) return;
+    draftName = name;
+    editing = name === "custom";
+    fillForm(policy);
+    setLocked(!editing);
+    renderPresets();
+  });
+  return card;
+}
+
+function renderPresets() {
+  const root = $("presets");
+  root.innerHTML = "";
+  state.presets.forEach((preset) => root.append(renderCard(preset.name, preset.effective)));
+  if (state.custom) root.append(renderCard("custom", state.custom.effective));
+}
+
+function renderHarnesses() {
+  const root = $("per-harness");
+  root.innerHTML = "";
+  const label = document.createElement("span");
+  label.textContent = "Unknown remaining for one harness";
+  root.append(label);
+  const pools = ["grok-build", "cursor", "agy-gemini"];
+  const named = (state.harnesses || []).filter((name) => pools.indexOf(name) !== -1);
+  (named.length ? named : pools).forEach((name) => {
+    const line = document.createElement("div");
+    line.className = "harness";
+    const title = document.createElement("b");
+    title.textContent = name;
+    const select = document.createElement("select");
+    select.dataset.harness = name;
+    ["inherit", "keep", "exclude"].forEach((value) => {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = value === "inherit" ? "Same as the rule above" : value;
+      select.append(option);
+    });
+    select.addEventListener("input", paint);
+    select.addEventListener("change", paint);
+    line.append(title, select);
+    root.append(line);
+  });
+}
+
+function showError(text) { $("error").textContent = text || ""; }
+
+async function load() {
+  const response = await fetch(api("/api/panel"));
+  const body = await response.json();
+  if (!response.ok) { showError(body.error || "The control page could not load."); return; }
+  state = body;
+  const active = state.presets.find((preset) => preset.name === state.active);
+  const custom = state.custom && state.active === "custom" ? state.custom.effective : null;
+  draftName = custom ? "custom" : (active ? active.name : "density");
+  editing = !!custom;
+  $("active-pill").textContent = state.active ? "Active " + state.active : "No machine config";
+  renderHarnesses();
+  fillForm(custom || (active && active.effective) || state.presets[0].effective);
+  setLocked(!editing);
+  renderPresets();
+  $("locked").innerHTML = "";
+  (state.locked || []).forEach((line) => {
+    const item = document.createElement("li");
+    item.textContent = line;
+    $("locked").append(item);
+  });
+  if (state.config_error) showError(state.config_error);
+}
+
+async function usePreset(name) {
+  showError("");
+  const response = await fetch(api("/api/profile"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: name })
+  });
+  const body = await response.json();
+  if (!response.ok) { showError(body.error || "The profile was not selected."); return; }
+  state = body;
+  await load();
+}
+
+async function save() {
+  showError("");
+  const response = await fetch(api("/api/custom"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ profile: policyFromForm() })
+  });
+  const body = await response.json();
+  if (!response.ok) { showError(body.error || "The custom profile was not saved."); return; }
+  state = body;
+  await load();
+}
+
+document.querySelectorAll("#form input, #form select").forEach((node) => {
+  node.addEventListener("input", paint);
+  node.addEventListener("change", paint);
+});
+$("sample").addEventListener("input", verdict);
+$("adjust").addEventListener("click", () => {
+  editing = true;
+  draftName = "custom";
+  setLocked(false);
+  paint();
+  renderPresets();
+});
+$("save").addEventListener("click", save);
+
+function formatWhen(value) {
+  if (!value) return "an earlier read";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return date.toLocaleString();
+}
+function formatReset(value) {
+  if (!value) return "Reset unknown";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return "Resets " + date.toLocaleString();
+}
+function tokenCostLine(card) {
+  const cost = card.token_cost;
+  if (!cost || !cost.samples) return "No token readings yet. The average appears as usage is logged.";
+  const count = cost.samples + (cost.samples === 1 ? " reading" : " readings");
+  if (cost.pct_per_set == null) return count + ". The average appears once token totals are known.";
+  if (!cost.pct_per_set) {
+    return count + ", " + Number(cost.tokens).toLocaleString() + " tokens. The meter has not moved yet.";
+  }
+  const setLabel = Number(cost.set_tokens).toLocaleString() + " tokens";
+  let line = "About " + cost.pct_per_set + "% per " + setLabel + ", from " + count + ".";
+  if (cost.tokens_per_pct) line += " About " + Number(cost.tokens_per_pct).toLocaleString() + " tokens move the meter 1%.";
+  return line;
+}
+function renderKpi(body) {
+  const node = $("token-kpi");
+  if (!node) return;
+  const kpi = body && body.kpi;
+  const tokens = kpi && Number.isFinite(Number(kpi.tokens)) ? Number(kpi.tokens) : 0;
+  const who = kpi && kpi.under ? kpi.under + " · " : "";
+  node.textContent = who + tokens.toLocaleString() + " known tokens burned since starting.";
+}
+let hashKpis = [];
+function hashList(body) {
+  if (body && Array.isArray(body.kpis)) return body.kpis;
+  const users = body && Array.isArray(body.users) ? body.users : [];
+  return users.filter((item) => typeof item.user === "string" && /^[0-9a-f]{64}$/.test(item.user));
+}
+function renderHashKpis(body) {
+  const select = $("hash-user");
+  const card = $("hash-kpi");
+  if (!select || !card) return;
+  const previous = select.selectedOptions.length ? select.selectedOptions[0].title : "";
+  hashKpis = hashList(body);
+  select.innerHTML = "";
+  if (!hashKpis.length) {
+    const option = document.createElement("option");
+    option.value = "";
+    option.textContent = "No hashed user yet";
+    select.append(option);
+    card.replaceChildren();
+    const empty = document.createElement("p");
+    empty.textContent = "No hashed user yet.";
+    card.append(empty);
+    return;
+  }
+  hashKpis.forEach((item, index) => {
+    const option = document.createElement("option");
+    option.value = String(index);
+    const who = item.user.slice(0, 12);
+    option.textContent = item.under ? who + " · " + item.under : who;
+    option.title = item.user;
+    select.append(option);
+  });
+  const kept = hashKpis.findIndex((item) => item.user === previous);
+  select.value = String(kept >= 0 ? kept : 0);
+  showHashKpi();
+}
+function showHashKpi() {
+  const select = $("hash-user");
+  const card = $("hash-kpi");
+  if (!select || !card) return;
+  const item = hashKpis[Number(select.value)];
+  card.replaceChildren();
+  if (!item) {
+    const empty = document.createElement("p");
+    empty.textContent = "No hashed user yet.";
+    card.append(empty);
+    return;
+  }
+  const title = document.createElement("b");
+  title.textContent = item.user.slice(0, 12);
+  title.title = item.user;
+  const under = document.createElement("p");
+  under.className = "hint";
+  under.textContent = item.under || "";
+  const total = document.createElement("strong");
+  const tokens = Number.isFinite(Number(item.tokens)) ? Number(item.tokens) : 0;
+  total.textContent = tokens.toLocaleString() + " known tokens";
+  const since = document.createElement("p");
+  since.className = "hint";
+  const start = item.since || item.first;
+  since.textContent = start ? "Since " + formatWhen(start) + "." : "Since starting.";
+  const detail = document.createElement("p");
+  detail.className = "hint";
+  const events = item.events != null ? item.events : item.count;
+  const readings = Number.isFinite(Number(item.readings)) ? Number(item.readings) : 0;
+  detail.textContent = (events || 0) + " meter events. " + readings + " token readings.";
+  card.append(title, under, total, since, detail);
+}
+async function loadKpi() {
+  try {
+    const response = await fetch(api("/api/meter"));
+    const body = await response.json();
+    if (!response.ok) { renderKpi(null); renderHashKpis(null); return; }
+    renderKpi(body);
+    renderHashKpis(body);
+  } catch (err) {
+    renderKpi(null);
+    renderHashKpis(null);
+  }
+}
+function renderStats(board) {
+  const root = $("stats");
+  root.innerHTML = "";
+  const cards = board.harnesses || [];
+  const found = cards.filter((card) => card.has_reading).length;
+  $("active-pill").textContent = found ? found + " with a reading" : "No readings yet";
+  cards.forEach((card) => {
+    const article = document.createElement("article");
+    article.className = "panel stat";
+    const title = document.createElement("b");
+    title.textContent = card.harness;
+    const sub = document.createElement("p");
+    sub.className = "hint";
+    const bits = [];
+    if (card.subscription) bits.push(card.subscription);
+    if (card.account) bits.push(card.account);
+    bits.push(card.route ? "routed" : "not routed");
+    sub.textContent = bits.join(" · ");
+    article.append(title, sub);
+    const when = document.createElement("p");
+    when.className = "hint";
+    when.textContent = card.read_at ? "Most recent entry, " + formatWhen(card.read_at) + "." : "No usage entry yet.";
+    article.append(when);
+    if (!card.meters || !card.meters.length) {
+      const empty = document.createElement("p");
+      empty.textContent = card.read_at ? "The most recent entry has no meters." : "No usage reading yet.";
+      article.append(empty);
+    } else {
+      card.meters.forEach((meter) => {
+        const row = document.createElement("div");
+        row.className = "meter-row";
+        const name = document.createElement("span");
+        name.textContent = (meter.primary ? "Primary · " : "") + meter.name;
+        const pct = document.createElement("span");
+        pct.textContent = meter.remaining_pct == null ? "remaining unknown" : meter.remaining_pct + "% left";
+        const bar = document.createElement("div");
+        bar.className = "meter";
+        const fill = document.createElement("i");
+        const width = typeof meter.remaining_pct === "number" ? Math.max(0, Math.min(100, meter.remaining_pct)) : 0;
+        fill.style.width = width + "%";
+        bar.append(fill);
+        row.append(name, pct, bar);
+        const reset = document.createElement("p");
+        reset.className = "hint";
+        const window = meter.window ? " · " + meter.window : "";
+        reset.textContent = formatReset(meter.reset_at) + window;
+        article.append(row, reset);
+      });
+    }
+    const cost = document.createElement("p");
+    cost.className = "hint";
+    cost.textContent = tokenCostLine(card);
+    article.append(cost);
+    root.append(article);
+  });
+  const failed = (board.round || []).filter((row) => !row.parse_ok);
+  if (failed.length) {
+    $("stats-error").textContent = failed.map((row) => row.harness + " " + (row.state || "unread")).join(". ");
+  }
+}
+async function loadStats() {
+  const response = await fetch(api("/api/stats"));
+  const body = await response.json();
+  if (!response.ok) { $("stats-error").textContent = body.error || "Stats could not load."; return; }
+  if (body.config_error) $("stats-error").textContent = body.config_error;
+  renderStats(body);
+  loadKpi();
+}
+async function refreshLogs() {
+  const refresh = $("refresh-logs");
+  const read = $("read-usage");
+  $("stats-error").textContent = "";
+  if (refresh) refresh.disabled = true;
+  if (read) read.disabled = true;
+  $("active-pill").textContent = "Refreshing";
+  try {
+    const response = await fetch(api("/api/usage/refresh"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}"
+    });
+    const body = await response.json();
+    if (!response.ok) { $("stats-error").textContent = body.error || "The usage read did not finish."; return; }
+    renderStats(body);
+    loadKpi();
+  } finally {
+    if (refresh) refresh.disabled = false;
+    if (read) read.disabled = false;
+  }
+}
+async function readUsage() {
+  $("stats-error").textContent = "";
+  $("read-usage").disabled = true;
+  $("active-pill").textContent = "Reading";
+  try {
+    const response = await fetch(api("/api/usage/refresh"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}"
+    });
+    const body = await response.json();
+    if (!response.ok) { $("stats-error").textContent = body.error || "The usage read did not finish."; return; }
+    renderStats(body);
+    loadKpi();
+  } finally {
+    $("read-usage").disabled = false;
+  }
+}
+function renderBotList(board) {
+  const root = $("harness-list");
+  root.innerHTML = "";
+  const rows = board.harnesses || [];
+  $("active-pill").textContent = rows.length + " harnesses";
+  rows.forEach((item) => {
+    const article = document.createElement("article");
+    article.className = "panel bot";
+    const title = document.createElement("b");
+    title.textContent = item.name;
+    const meta = document.createElement("p");
+    meta.className = "hint";
+    meta.textContent = [item.parser || "no /usage parser", item.protected ? "kept" : "added", item.has_cli ? "has a CLI" : "no CLI"].join(" · ");
+    const route = document.createElement("label");
+    route.className = "check";
+    const routeInput = document.createElement("input");
+    routeInput.type = "checkbox";
+    routeInput.checked = !!item.route;
+    route.append(routeInput, document.createTextNode(" Route"));
+    const account = document.createElement("label");
+    account.className = "num";
+    account.append(document.createTextNode("Account"));
+    const accountInput = document.createElement("input");
+    accountInput.type = "text";
+    accountInput.maxLength = 80;
+    accountInput.value = item.account || "";
+    account.append(accountInput);
+    const timeout = document.createElement("label");
+    timeout.className = "num";
+    timeout.append(document.createTextNode("Timeout seconds"));
+    const timeoutInput = document.createElement("input");
+    timeoutInput.type = "number";
+    timeoutInput.min = "1";
+    timeoutInput.max = "86400";
+    if (item.timeout_s != null) timeoutInput.value = item.timeout_s;
+    timeout.append(timeoutInput);
+    const actions = document.createElement("div");
+    actions.className = "row";
+    const save = document.createElement("button");
+    save.type = "button";
+    save.className = "primary";
+    save.textContent = "Save";
+    save.addEventListener("click", () => saveHarness(item.name, routeInput.checked, accountInput.value, timeoutInput.value));
+    actions.append(save);
+    if (!item.protected) {
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.textContent = "Remove";
+      remove.addEventListener("click", () => removeHarness(item.name));
+      actions.append(remove);
+    }
+    article.append(title, meta, route, account, timeout, actions);
+    root.append(article);
+  });
+}
+async function loadHarnesses() {
+  const response = await fetch(api("/api/harness"));
+  const body = await response.json();
+  if (!response.ok) { $("harness-error").textContent = body.error || "Harnesses could not load."; return; }
+  if (body.config_error) $("harness-error").textContent = body.config_error;
+  renderBotList(body);
+}
+async function saveHarness(name, route, account, timeout) {
+  $("harness-error").textContent = "";
+  const response = await fetch(api("/api/harness/update"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: name,
+      route: route,
+      account: account,
+      timeout_s: timeout === "" ? null : Number(timeout)
+    })
+  });
+  const body = await response.json();
+  if (!response.ok) { $("harness-error").textContent = body.error || "The harness was not saved."; return; }
+  renderBotList(body);
+}
+async function removeHarness(name) {
+  $("harness-error").textContent = "";
+  const response = await fetch(api("/api/harness/remove"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: name })
+  });
+  const body = await response.json();
+  if (!response.ok) { $("harness-error").textContent = body.error || "The harness was not removed."; return; }
+  renderBotList(body);
+}
+async function addBot(event) {
+  event.preventDefault();
+  $("harness-error").textContent = "";
+  const timeout = $("add-timeout").value;
+  const response = await fetch(api("/api/harness"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: $("add-name").value.trim(),
+      family: $("add-family").value,
+      route: $("add-route").checked,
+      account: $("add-account").value,
+      timeout_s: timeout === "" ? null : Number(timeout),
+      bin: $("add-bin").value
+    })
+  });
+  const body = await response.json();
+  if (!response.ok) { $("harness-error").textContent = body.error || "The bot was not added."; return; }
+  $("add-name").value = "";
+  $("add-account").value = "";
+  $("add-timeout").value = "";
+  $("add-bin").value = "";
+  $("add-route").checked = false;
+  renderBotList(body);
+}
+$("hash-user").addEventListener("change", showHashKpi);
+$("refresh-logs").addEventListener("click", () => { refreshLogs().catch((err) => { $("stats-error").textContent = String(err); }); });
+$("read-usage").addEventListener("click", () => { readUsage().catch((err) => { $("stats-error").textContent = String(err); }); });
+$("add-form").addEventListener("submit", (event) => { addBot(event).catch((err) => { $("harness-error").textContent = String(err); }); });
+
+const VIEW = document.documentElement.dataset.view || "routing";
+function boot() {
+  const copy = {
+    routing: ["Routing", "One defaults file holds the numbers. This page switches the active preset, or saves a manual adjustment as the custom profile."],
+    stats: ["Stats", "Refresh adds a fresh usage-log entry. Each card reads the most recent entry."],
+    harnesses: ["Harnesses", "Turn routing on or off, set the account label and timeout, or add a bot copied from grok, cursor, or agy."]
+  };
+  const pair = copy[VIEW] || copy.routing;
+  $("page-title").textContent = pair[0];
+  $("page-lede").textContent = pair[1];
+  document.title = pair[0];
+  if (VIEW === "stats") return loadStats();
+  if (VIEW === "harnesses") return loadHarnesses();
+  return load();
+}
+boot().catch((err) => showError(String(err)));
+</script>
+</body>
+</html>

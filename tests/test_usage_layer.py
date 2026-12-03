@@ -1,8 +1,8 @@
 import re
-"""Usage layer. Fake captures and runners, temp ledger only."""
+"""Usage layer (GATE-LOG l289/l290; t1065u-t1070u separate pools). Fake captures and runners, temp ledger only."""
 import json, os, sys, tempfile, unittest
 from datetime import datetime, timedelta, timezone
-import os as _os; _os.environ["DENSITYROUTER_CONFIG"] = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"); assert _os.environ["DENSITYROUTER_CONFIG"].endswith(_os.path.join("fixtures", "test.config"))
+import os as _os; _os.environ.setdefault("DENSITYROUTER_CONFIG", _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"))
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); sys.path.insert(0, ROOT)
 import usage_layer as U
 
@@ -10,7 +10,7 @@ NOW = datetime(2026, 10, 25, 14, 59).astimezone()
 GROK = "Weekly limit (SuperGrok Heavy)\n███░░░\n%s%%\nResets: October 29, 01:56\n"
 CURSOR = " Usage • Ultra                                  Resets Nov 13\n Included        %s%% used             ███\n   Auto          3%% used\n   API           0%% used\n On-Demand       $0 / $10\n"
 AGY = ("GEMINI MODELS\n  Weekly Limit Remaining\n[██] 99.99%%\nRefreshes in 77h 19m\n  Five Hour Limit Remaining\n[██] 100.00%%\n"
-       "GEMINI MODEL X\n  Gemini Model X Weekly Limit\n[██░] %s%%\nRefreshes in 124h 43m\n")
+       "GEMINI 4 ARGON\n  Gemini 4 Argon Weekly Limit\n[██░] %s%%\nRefreshes in 124h 43m\n")
 
 def reader_seq(texts, h):
     it = iter(texts)
@@ -32,7 +32,7 @@ class UsageLayer(unittest.TestCase):
         self.assertEqual(p["on_demand"]["limit_usd"], 10.0)
     def test_parse_agy_groups_and_refresh(self):
         p = U.parse_agy(AGY % "83.84", NOW)
-        self.assertEqual(p["gemini_model_x.weekly"]["remaining_pct"], 83.84)
+        self.assertEqual(p["gemini_4_argon.weekly"]["remaining_pct"], 83.84)
         self.assertEqual(p["gemini_models.weekly"]["resets_in"], "77h 19m")
         self.assertEqual(p["gemini_models.five_hour"]["reset_at"], "unknown")
 
@@ -52,7 +52,7 @@ class UsageLayer(unittest.TestCase):
                             reader=reader_seq([AGY % "79.51", AGY % "79.41"], "agy-gemini"),
                             runner=lambda h, p: (0, "ok"), ledger=self.ledger)
         self.assertTrue(row["parse_ok"]); self.assertIsNone(row["flagged"])
-        self.assertAlmostEqual(row["delta"]["gemini_model_x.weekly"]["used_pct"], 0.1, places=6)
+        self.assertAlmostEqual(row["delta"]["gemini_4_argon.weekly"]["used_pct"], 0.1, places=6)
         self.assertEqual(row["tokens"]["input"], "unknown")      # agy prints no tokens: unknown, never 0
         rows = U.read_ledger(self.ledger); self.assertEqual(len(rows), 1)
         for k in ("ts", "request_id", "bot_id", "harness", "model", "tokens", "pre", "post", "delta", "parse_ok"):
@@ -79,7 +79,7 @@ class UsageLayer(unittest.TestCase):
         r = U.rollup([self._row("grok-build", 91.0), self._row("cursor", 10.0)], "weekly", NOW)
         self.assertEqual(r["pools"]["grok-build"]["alert"], 90.0); self.assertEqual(r["pools"]["cursor"]["alert"], None)
         self.assertEqual(r["pools"]["agy-gemini"]["used_pct"], "unknown")
-    def test_async_fake_not_in_usage_layer(self):  # async-fake is tracked from its own logs, not the router
+    def test_async_fake_not_in_usage_layer(self):  # t1076u: async-fake is tracked from its own logs, not the router
         self.assertNotIn("async-fake", U.POOLS); self.assertNotIn("async-fake", U.HARNESS_POOL)
         self.assertNotIn("async-fake", U.PARSERS); self.assertNotIn("async-fake", U.REQUEST_ARGV)
     def test_alert_levels(self):
@@ -89,15 +89,46 @@ class UsageLayer(unittest.TestCase):
         self.assertIsNone(U.alert_line("cursor", 50.0, log=log)); self.assertIsNone(U.alert_line("cursor", "unknown", log=log))
         self.assertIn("level=90%", U.alert_line("cursor", 91.0, log=log))
         with open(log) as f: self.assertEqual(len(f.read().splitlines()), 1)
-    def test_no_throttle_in_this_build(self):
+    def test_no_throttle_in_this_build(self):  # t1075u: red is held per pool; a green pool's request still runs
+        import dispatcher as D
         self.assertIsNone(U.THROTTLE_PCT)
         self.assertFalse(hasattr(U, "should_throttle"))
-        U.append_row(self._row("agy-gemini", 99.0), self.ledger)
-        called = []
-        row = U.run_request("agy-gemini", "x", "bot-2", "req-3", reader=reader_seq([AGY % "1.00", AGY % "0.90"], "agy-gemini"),
-                            runner=lambda h, p: (called.append(p), (0, "ok"))[1], ledger=self.ledger, critical=False)
-        self.assertEqual(called, ["x"]); self.assertNotIn("event", row)
-        self.assertTrue(os.path.exists(os.path.join(self.d, "usage-alerts.log")))
+        prev = os.environ.get("DISPATCH_STATE")
+        os.environ["DISPATCH_STATE"] = self.d
+        try:
+            when = datetime(2026, 10, 28, 12, 0, tzinfo=timezone.utc)
+            udir = os.path.join(self.d, "snaps")
+            os.makedirs(udir)
+            for h, pct in (("grok-build", 80), ("cursor", 15), ("agy-gemini", 80)):
+                snap = {"harness": h, "remaining_pct": pct, "window_len_h": 168,
+                        "reset_at": (when + timedelta(hours=100)).isoformat(),
+                        "read_at": when.isoformat()}
+                with open(os.path.join(udir, h + ".json"), "w") as f:
+                    json.dump(snap, f)
+            cap = D.load(os.path.join(ROOT, "capability-map.json"))
+            caps = D.load(os.path.join(ROOT, "caps.json"))
+            result = D.route("fix the code", cap, caps, udir=udir, now=when.timestamp())
+            ranked = [row["harness"] for row in result["ranked"]]
+            self.assertIn("grok-build", ranked)
+            self.assertNotIn("cursor", ranked)
+            why = [w for h, w in result["skipped"] if h == "cursor"]
+            self.assertEqual(len(why), 1)
+            self.assertIn("zone red", why[0])
+            self.assertIn("cursor", why[0])
+            self.assertNotIn("grok-build", why[0])
+            called = []
+            row = U.run_request("grok-build", "x", "bot-2", "req-3",
+                                reader=reader_seq([GROK % 9, GROK % 9], "grok-build"),
+                                runner=lambda h, p: (called.append(h), (0, "ok"))[1],
+                                ledger=self.ledger, critical=False)
+            self.assertEqual(called, ["grok-build"])
+            self.assertNotIn("event", row)
+            self.assertNotIn("cursor", called)
+        finally:
+            if prev is None:
+                os.environ.pop("DISPATCH_STATE", None)
+            else:
+                os.environ["DISPATCH_STATE"] = prev
     def test_reply_stored_as_hash_and_length(self):
         row = U.run_request("agy-gemini", "x", "b", "r", reader=reader_seq([AGY % "50", AGY % "50"], "agy-gemini"),
                             runner=lambda h, p: (0, "TOKEN=abc123 reply"), ledger=self.ledger)
@@ -121,13 +152,38 @@ class UsageLayer(unittest.TestCase):
         mk = lambda u: {"primary": "included", "pools": {"included": {"used_pct": u}}}
         return {"pool": "cursor", "harness": "cursor", "parse_ok": True, "pre": mk(used0), "post": mk(used1),
                 "tokens": {"input": tin, "output": tout}}
+    def test_usage_per_token_set_averages_percent_across_readings(self):
+        rows = [
+            self._brow(10, 10.1, 1000, 0),
+            self._brow(10.1, 10.4, 2000, 1000),
+            {"event": "usage_round", "parse_ok": True, "harness": "cursor", "pre": {"primary": "included", "pools": {"included": {"used_pct": 1}}},
+             "post": {"primary": "included", "pools": {"included": {"used_pct": 9}}}, "tokens": {"input": 50, "output": 50}},
+            self._brow(40, 10, 5000, 0),
+            {"parse_ok": False, "harness": "cursor", "tokens": {"input": 9, "output": 1},
+             "pre": {"primary": "included", "pools": {"included": {"used_pct": 1}}},
+             "post": {"primary": "included", "pools": {"included": {"used_pct": 2}}}},
+            {"parse_ok": True, "harness": "cursor", "tokens": {"input": "unknown", "output": 4},
+             "delta": {"included": {"used_pct": 1}}, "post": {"primary": "included"}},
+        ]
+        cost = U.usage_per_token_set(rows)
+        self.assertEqual(cost["samples"], 2)
+        self.assertEqual(cost["tokens"], 4000)
+        self.assertAlmostEqual(cost["used_pct"], 0.4, places=4)
+        self.assertEqual(cost["set_tokens"], 1000)
+        self.assertAlmostEqual(cost["pct_per_set"], 0.1, places=6)
+        self.assertEqual(cost["tokens_per_pct"], 10000)
+        quiet = U.usage_per_token_set([self._brow(3, 3, 2500, 2500)])
+        self.assertEqual((quiet["samples"], quiet["pct_per_set"], quiet["tokens_per_pct"]), (1, 0.0, None))
+        self.assertEqual(U.usage_per_token_set([])["samples"], 0)
+        self.assertIsNone(U.usage_per_token_set([])["pct_per_set"])
+
     def test_batch_match_fixtures(self):
         rows = [self._brow(3, 3, 400000, 0), self._brow(3, 4, 300000, 300000), self._brow(4, 5, 500000, 500000)]
         m = U.batch_match(rows, "cursor", tokens_per_pct=1000000)        # 2.0M tokens vs +2% -> match
         self.assertEqual((m["status"], m["flagged"], m["printed_tokens"]), ("match", None, 2000000))
         bad = U.batch_match(rows, "cursor", tokens_per_pct=400000)       # expects 5% vs 2% -> gap 3 > step 1
         self.assertEqual(bad["status"], "mismatch"); self.assertTrue(bad["flagged"])
-        unk = U.batch_match(rows, "cursor")                                # pool size UNKNOWN -> coarse, never a guess
+        unk = U.batch_match(rows, "cursor")                                # l298: pool size UNKNOWN -> coarse, never a guess
         self.assertEqual((unk["status"], unk["flagged"], unk["pool_size"]), ("coarse", None, "unknown")); self.assertNotIn("expected_pct", unk)
         rows[1]["tokens"]["output"] = "unknown"
         self.assertEqual(U.batch_match(rows, "cursor", 1000000)["status"], "coarse")
@@ -140,7 +196,7 @@ class UsageLayer(unittest.TestCase):
         r = U.read_usage("agy-gemini", capture=lambda a, k: (_ for _ in ()).throw(U.TrustPromptRefused("x")), now=NOW)
         self.assertEqual((r["parse_ok"], r["state"]), (False, "read_error"))
         self.assertTrue(U.TRUST_RE.search("Do you trust this folder?"))
-    def test_reset_parsed_into_every_row_with_tz_source(self):
+    def test_reset_parsed_into_every_row_with_tz_source(self):  # l296 / t1055u
         g = U.run_request("grok-build", "x", "b", "rg", reader=reader_seq([GROK % 9, GROK % 9], "grok-build"),
                           runner=lambda h, p: (0, "ok"), token_extra={}, ledger=self.ledger)
         self.assertTrue(g["reset"]["at"].startswith("2026-10-29T01:56:00")); self.assertIn("local zone", g["reset"]["tz_source"])
@@ -176,7 +232,7 @@ class UsageLayer(unittest.TestCase):
     def test_date_only_reset_scores_waste_zero(self):
         (u, st), _ = self._waste("cursor", [{"harness": "cursor", "parse_ok": True, "reset": {"at": "2026-11-13"}}])
         self.assertAlmostEqual(u, 0.8, places=6)
-    def test_grok_session_in_out_usd_parsed_and_delta(self):  # real screen shape
+    def test_grok_session_in_out_usd_parsed_and_delta(self):  # l293 / t1054u, real 15:35 MT screen shape
         pre = GROK % 9 + "Session usage: no model calls yet in this session.\n"
         post = GROK % 9 + ("Session usage (since start or last resume):\nInput\ntokens:\n17,305\n(1,664\ncached)\nOutput\n62\n(37\n"
                            "reasoning)\nTotal\n17,367\nModel\ncalls:\n1\n\u00b7\nAPI\ntime:\n2.0s\nCost:\n$0.0110\n")
@@ -195,11 +251,11 @@ class UsageLayer(unittest.TestCase):
         d = U.rollup(rows, "daily", NOW)["pools"]["grok-build"]; w = U.rollup(rows, "weekly", NOW)["pools"]["grok-build"]
         self.assertEqual(d["tokens_unknown_rows"]["output"], 1 if old != NOW else 2)
         self.assertGreaterEqual(w["requests"], d["requests"])
-    def test_date_only_reset_as_utc_midnight_scores_waste(self):
+    def test_date_only_reset_as_utc_midnight_scores_waste(self):  # l298
         at = (datetime.now(timezone.utc) + timedelta(hours=2)).strftime("%Y-%m-%dT%H:00:00+00:00")
         (u, st), _ = self._waste("cursor", [{"harness": "cursor", "parse_ok": True, "reset": {"at": at, "precision": "date-only"}}])
         self.assertGreater(u, 0.8)
-    def test_ticks_scale_inferred_flag(self):
+    def test_ticks_scale_inferred_flag(self):  # l298
         c = U.ticks_cost(110452400)
         self.assertEqual((c["usd"], c["scale_flag"]), (0.011045, "INFERRED"))
         t, _ = U.scrape_tokens("grok-build", "", {"session": {"costUsdTicks": 110452400}})
@@ -209,7 +265,7 @@ class UsageLayer(unittest.TestCase):
                " if 'Q' in l:\n  n+=1\n  os.write(1,b'reply line\\r\\nWorked for 1s\\r\\n')\n"
                + ("  if n>=%d: os._exit(0)\n" % die_after if die_after else ""))
         return U.GrokSession(argv=["/usr/bin/python3", "-c", src], boot_s=0.5)
-    def test_grok_persistent_session_reused(self):
+    def test_grok_persistent_session_reused(self):  # l298
         s = self._fake_tui()
         try:
             rc, txt, rs = U.grok_session_call(s, "Q1", timeout=5); pid = s.pid
@@ -218,7 +274,7 @@ class UsageLayer(unittest.TestCase):
             self.assertIn("reply line", txt)
         finally:
             s.close()
-    def test_grok_session_died_restarted_and_flagged(self):  # restart, flag not-exact, never 0
+    def test_grok_session_died_restarted_and_flagged(self):  # l298: restart, flag not-exact, never 0
         s = self._fake_tui(die_after=1)
         try:
             U.grok_session_call(s, "Q1", timeout=5)
@@ -227,7 +283,7 @@ class UsageLayer(unittest.TestCase):
             self.assertTrue(restarted); self.assertEqual(s.restarts, 1); self.assertEqual(rc, 0)
         finally:
             s.close()
-    def test_trust_rechecked_after_keys(self):
+    def test_trust_rechecked_after_keys(self):  # l298 / CA r2 advice
         import inspect
         src = inspect.getsource(U.pty_capture)
         self.assertLess(src.index("pump(2.0)"), src.index("after keys; Enter not sent"))
@@ -235,13 +291,13 @@ class UsageLayer(unittest.TestCase):
         t = "Weekly limit (SuperGrok Heavy)\n\u2502\n\u2502\n\u2502\n\u2502\n\u2588\u2591\n9%\n\u2502\nResets: October 29, 01:56\n"
         self.assertEqual(U.parse_grok(t, NOW)["weekly"]["used_pct"], 9.0)
         self.assertEqual(U.parse_grok("Weekly limit (P)\nweek 3 of 4\n50%\n", NOW), {})  # a digit line between is not skipped
-    def test_clean_tui_reply_strips_noise(self):  # 
-        raw = ("Read the file and reply.\nBasis: note 1.\n \u2834 \nGrok Build \u2502 caps   where missing\n\n \u2826 live lease blocks reroute .\n"
+    def test_clean_tui_reply_strips_noise(self):  # (f) l301 fallback, r3 follow-up 1
+        raw = ("Read the file and reply.\nBasis: GATE-LOG l299.\n \u2834 \nGrok Build \u2502 caps   where missing\n\n \u2826 live lease blocks reroute .\n"
                " Worked for 23s \n x shortcuts")
-        self.assertEqual(U.clean_tui_reply(raw, "Read the file and reply.\nBasis: note 1.\n"),
+        self.assertEqual(U.clean_tui_reply(raw, "Read the file and reply.\nBasis: GATE-LOG l299.\n"),
                          "Grok Build caps where missing\nlive lease blocks reroute.")
         self.assertEqual(U.clean_tui_reply(""), "")
-    def test_clean_tui_reply_keeps_small_numbers_and_line_breaks(self):
+    def test_clean_tui_reply_keeps_small_numbers_and_line_breaks(self):  # r3 follow-up 1
         raw = "Q?\n1. Step 1 of 3 \u2826\n2. Read 12 lines\n\n7\n\u2502 99 rows \u2502\nWorked for 4s"
         out = U.clean_tui_reply(raw, "Q?")
         self.assertEqual(out, "1. Step 1 of 3\n2. Read 12 lines\n7\n99 rows")
@@ -260,7 +316,7 @@ class UsageLayer(unittest.TestCase):
         finally:
             for x in (p, q):
                 if x.poll() is None: x.kill(); x.wait()
-    def test_reap_cwd_never_kills_caller_or_parent(self):  # guard against killing its own caller
+    def test_reap_cwd_never_kills_caller_or_parent(self):  # r3 follow-up 4: guard against killing its own caller
         import subprocess, time
         d = tempfile.mkdtemp(); here = os.getcwd(); t = time.time() - 3600
         os.chdir(d)
@@ -291,13 +347,13 @@ class UsageLayer(unittest.TestCase):
         self.assertIn(U.reader_cwd("grok-build"), (None,))
         self.assertEqual(U.READER_CWD["cursor"], U.C.expand(U.C.harness("cursor")["usage"]["reader_cwd"])); self.assertEqual(U.READER_CWD["agy-gemini"], U.C.expand(U.C.harness("agy-gemini")["usage"]["reader_cwd"]))
     def test_grok_usage_targets_verified_session_and_request_turns(self):  # (e)
-        sid = "00000000-0000-7000-8000-000000000001"; calls = []
+        sid = "01a17513-9b04-7642-be5b-c7b5cd80ac8f"; calls = []
         class P:
             def __init__(self, out): self.stdout = out
         def run(argv, **k):
             calls.append((argv[1:], k.get("cwd")))
             if argv[1] == "sessions":
-                return P("SESSION ID  CREATED\n%s  2026-10-25  2026-10-25  local  x\n00000000-0000-7000-8000-000000000002  old\n" % sid)
+                return P("SESSION ID  CREATED\n%s  2026-10-25  2026-10-25  local  x\n019f4b95-a296-7ae1-992d-dae641ce94a2  old\n" % sid)
             return P(json.dumps({"sessionId": sid, "updatedAt": "2026-10-25T22:00:18.804674370+00:00", "session": {"inputTokens": 99},
                      "turns": [{"turnNumber": 1, "endedAt": "2026-10-25T21:00:00Z", "inputTokens": 5, "outputTokens": 1},
                                {"turnNumber": 2, "endedAt": "2026-10-25T22:00:18.80+00:00", "inputTokens": 65818, "outputTokens": 1876,
@@ -312,10 +368,10 @@ class UsageLayer(unittest.TestCase):
         def bad(argv, **k):
             return P("%s x\n" % sid) if argv[1] == "sessions" else P(json.dumps({"sessionId": "other"}))
         self.assertIsNone(U.grok_session_usage(run=bad, after_ts=t0))
-    def test_grok_session_reply_clean_last_assistant(self):
+    def test_grok_session_reply_clean_last_assistant(self):  # (f) l301
         import tempfile
         from urllib.parse import quote
-        root = tempfile.mkdtemp(); sid = "00000000-0000-7000-8000-000000000003"; cwd = tempfile.mkdtemp()
+        root = tempfile.mkdtemp(); sid = "01a17524-6cb6-78a3-92ac-c6630afc9fe2"; cwd = tempfile.mkdtemp()
         d = os.path.join(root, quote(os.path.realpath(cwd), safe=""), sid); os.makedirs(d)
         rows = [{"type": "user", "content": [{"type": "text", "text": "old"}]}, {"type": "assistant", "content": "old reply"},
                 {"type": "user", "content": [{"type": "text", "text": "# PACKET"}]},

@@ -3,7 +3,7 @@ No real harness is called. Run: python3 tests/test_health_cooldown.py
 """
 import hashlib, json, os, shutil, subprocess, sys, tempfile, time, unittest
 sys.dont_write_bytecode = True
-import os as _os; _os.environ["DENSITYROUTER_CONFIG"] = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"); assert _os.environ["DENSITYROUTER_CONFIG"].endswith(_os.path.join("fixtures", "test.config"))
+import os as _os; _os.environ.setdefault("DENSITYROUTER_CONFIG", _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"))
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); sys.path.insert(0, ROOT)
 import dispatcher as D
 import harness_call as HC
@@ -12,7 +12,7 @@ CAPS_SHA_PREFIX = "02a81b2eb0a8"
 # Test-only cooldown length. HEALTH_COOLDOWN_S stays unset.
 N_FIXTURE = 60
 TEXT = "fix the code"
-GAP = "HEALTH_COOLDOWN_S unset, cooldown not applied"
+GAP = "gap 6: HEALTH_COOLDOWN_S unset, cooldown not applied"
 
 
 class _Proc:
@@ -101,8 +101,10 @@ class HealthCooldownTests(unittest.TestCase):
         with open(path) as f:
             disk = json.load(f)
         rec = disk["agy-gemini"]
-        self.assertEqual(set(rec), {"class", "ts"})
         self.assertEqual(rec["class"], "timed_out")
+        self.assertEqual(rec["state"], "closed")
+        self.assertEqual(rec["failure_count"], 1)
+        self.assertIn("ts", rec)
         self.assertIsInstance(rec["ts"], float)
         self.assertGreaterEqual(rec["ts"], before)
         self.assertLessEqual(rec["ts"], after)
@@ -125,7 +127,9 @@ class HealthCooldownTests(unittest.TestCase):
         self.assertNotIn("async-fake", HC.read_health())
         stale = HC.poll_async("job-s", now=t0 + 30 * 60 + 1)
         self.assertEqual(stale["status"], "STALE")
-        self.assertEqual(HC.read_health()["async-fake"], {"class": "STALE", "ts": t0 + 30 * 60})  # deadline, not the poll time
+        stale_rec = HC.read_health()["async-fake"]
+        self.assertEqual(stale_rec["class"], "STALE")
+        self.assertEqual(stale_rec["ts"], t0 + 30 * 60)  # deadline, not the poll time
         self.assertEqual(HC.read_health()["agy-gemini"]["class"], "failed_retryable")
 
         receipt = os.path.join(self.tmp, "receipt.txt")
@@ -135,7 +139,11 @@ class HealthCooldownTests(unittest.TestCase):
         self.assertEqual(queued["status"], "PENDING")
         done = HC.poll_async("job-d", now=t0 + 5)
         self.assertEqual(done["status"], "done")
-        self.assertEqual(HC.read_health()["async-fake"], {"class": "done", "ts": t0 + 5})
+        done_rec = HC.read_health()["async-fake"]
+        self.assertEqual(done_rec["class"], "done")
+        self.assertEqual(done_rec["ts"], t0 + 5)
+        self.assertEqual(done_rec["state"], "closed")
+        self.assertEqual(done_rec["failure_count"], 0)
         self.assertEqual(HC.read_health()["agy-gemini"]["class"], "failed_retryable")
 
     def test_done_clears_cooldown(self):
@@ -204,7 +212,7 @@ class HealthCooldownTests(unittest.TestCase):
         self.assertIsNone(HC.CAPS["grok-build"])  # missing cap is no ceiling; do not range() it
         secret = os.path.join(self.tmp, "secret.md")
         with open(secret, "w") as f:
-            f.write("token " + "sk" + "-testkey1234567890\n")
+            f.write("token sk-testkey1234567890\n")
         refused = HC.submit_async("async-fake", "redact-job", packet=secret)
         self.assertEqual(refused["status"], "REFUSED")
         via_call = HC.call("async-fake", job="redact-call", packet=secret)
@@ -302,7 +310,8 @@ class HealthCooldownTests(unittest.TestCase):
         row = next(r for r in result["ranked"] if r["harness"] == "agy-gemini")
         self.assertEqual(row["H"], 1.0)
         self.assertIsNotNone(row["score"])
-        self.assertEqual(result["health_gap"], GAP)
+        self.assertIsNone(result["health_gap"])
+        self.assertEqual(HC.read_health()["agy-gemini"]["state"], "closed")
         HC.record_health("agy-gemini", "done", now=ts + 2)
         cleared = D.route(TEXT, self.cap, self.caps, now=ts + 3)
         self.assertIsNone(cleared["health_gap"])

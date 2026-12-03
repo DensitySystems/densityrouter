@@ -51,7 +51,7 @@ class RunHost(unittest.TestCase):
                      "print(json.dumps({'status': r['status'], 'stdout': r.get('stdout', '')}))")
         self.assertEqual(out["status"], "done"); self.assertIn("REMOTE-OK", out["stdout"])
         with open(rec) as f: argv = json.load(f)
-        self.assertIn("cli-host", argv); self.assertEqual(argv[-1], "cd ~/trusted && /bin/false -p 'hello packet'")
+        self.assertIn("cli-host", argv); self.assertEqual(argv[-1], "cd ~/trusted && ~/.densityrouter-test-no-cli/agy -p 'hello packet'")
     def test_ssh_mode_tty_for_usage_reads(self):
         cfg, _ = _config(self.tmp, "ssh")
         out = _probe(cfg, "import json, drconfig as C\nprint(json.dumps(C.wrap('grok-build', ['~/.grok/bin/grok'], tty=True)))")

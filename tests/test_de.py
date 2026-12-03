@@ -1,8 +1,8 @@
-"""Tests: N1, LOW, GO strictness, KILL-first, timeouts, exit map, redaction of harness output, caps.
+"""Packet DE (a9c950b8d150) tests: N1, LOW, GO strictness, KILL-first, timeouts, exit map, redaction of harness output, caps.
 Harness calls here use LOCAL STUB commands (python3/sleep) only; no real harness calls."""
 import io, json, os, subprocess, sys, tempfile, unittest, warnings
 sys.dont_write_bytecode = True
-import os as _os; _os.environ["DENSITYROUTER_CONFIG"] = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"); assert _os.environ["DENSITYROUTER_CONFIG"].endswith(_os.path.join("fixtures", "test.config"))
+import os as _os; _os.environ.setdefault("DENSITYROUTER_CONFIG", _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"))
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); sys.path.insert(0, ROOT)
 import dispatcher as D, harness_call as HC
 CAP = D.load(os.path.join(ROOT, "capability-map.json")); CAPS = D.load(os.path.join(ROOT, "caps.json"))
@@ -37,7 +37,7 @@ class DE(unittest.TestCase):
             warnings.simplefilter("error", ResourceWarning)
             ok, m = D.lease_release("j", None, kill_confirmed=True)
         self.assertTrue(ok); self.assertTrue(D.load(os.path.join(self.tmp, "leases/j.json"))["kill_confirmed"])
-    # GO strictness
+    # GO strictness (HELM-GO-LEDGER l360)
     def _ledger(self, line):
         p = os.path.join(self.tmp, "L.md"); 
         with open(p, "w") as f: f.write(line + "\n")
@@ -63,9 +63,9 @@ class DE(unittest.TestCase):
         self.assertEqual(HC.exit_map(-15, False, ""), "cancelled")
     # redaction of harness output
     def test_harness_output_redacted(self):
-        r = HC.call("agy-gemini", [PY, "-c", "print('OK token=deadbeefdeadbeefdeadbeefcafe0011 Bearer abc.def'); import sys; print('gh'+'p_ABCDEFGHIJKLMNOP1234', file=sys.stderr)"])
+        r = HC.call("agy-gemini", [PY, "-c", "print('OK token=deadbeefdeadbeefdeadbeefcafe0011 Bearer abc.def'); import sys; print('ghp_ABCDEFGHIJKLMNOP1234', file=sys.stderr)"])
         print("\n  redact:", r["stdout"].strip(), "|", r["stderr"].strip(), r["redaction_hits"])
-        self.assertNotIn("deadbeef", r["stdout"]); self.assertNotIn("abc.def", r["stdout"]); self.assertNotIn("gh" + "p_", r["stderr"]); self.assertEqual(r["status"], "done")
+        self.assertNotIn("deadbeef", r["stdout"]); self.assertNotIn("abc.def", r["stdout"]); self.assertNotIn("ghp_", r["stderr"]); self.assertEqual(r["status"], "done")
     # caps
     def test_caps(self):
         r0 = HC.call("cursor"); self.assertEqual((r0["status"], r0["reason"]), ("REFUSED", "no packet"))  # cursor invoke path is real: no smoke ping

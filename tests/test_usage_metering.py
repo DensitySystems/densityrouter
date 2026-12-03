@@ -5,7 +5,7 @@ Run: python3 tests/test_usage_metering.py
 """
 import json, os, re, shutil, subprocess, sys, tempfile, unittest
 sys.dont_write_bytecode = True
-import os as _os; _os.environ["DENSITYROUTER_CONFIG"] = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"); assert _os.environ["DENSITYROUTER_CONFIG"].endswith(_os.path.join("fixtures", "test.config"))
+import os as _os; _os.environ.setdefault("DENSITYROUTER_CONFIG", _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"))
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); sys.path.insert(0, ROOT)
 import dispatcher as D, harness_call as HC, live as LV, usage_writer as UW
 
@@ -14,7 +14,7 @@ TEXT = (
     "# PACKET: meter\n"
     "\n"
     "## Objective\n"
-    "Fix a script in the scratch dir.\n"
+    "Fix a script in the box scratch dir.\n"
 )
 
 
@@ -84,7 +84,7 @@ class UsageMetering(unittest.TestCase):
     def _rd(h, rem=None, state="read"):
         if rem is None:
             return {"harness": h, "parse_ok": False, "state": state, "pools": {}, "primary": None}
-        prim = "weekly" if h == "grok-build" else ("included" if h == "cursor" else "gemini_model_x.weekly")
+        prim = "weekly" if h == "grok-build" else ("included" if h == "cursor" else "gemini_4_argon.weekly")
         return {"harness": h, "parse_ok": True, "state": "read", "primary": prim,
                 "pools": {prim: {"used_pct": 100 - rem, "remaining_pct": rem}}}
 
@@ -119,7 +119,7 @@ class UsageMetering(unittest.TestCase):
         self.assertRegex(dline, r"start=" + ISO_OFF.pattern)
         self.assertFalse(os.path.exists(os.path.join(self.state, "LIVE")))
         self.assertFalse(os.path.exists(os.path.join(self.udir, "usage-log.jsonl")))
-        ev = out["lease_evidence"][0]                                   # lease released, KILL shown
+        ev = out["lease_evidence"][0]                                   # (h) l301: lease released, KILL shown
         self.assertEqual((ev["kept"], ev["release"][0], ev["lease_files_after"], ev["kill_present"]), (False, True, [], False))
         self.assertTrue(ev["release"][1].startswith("RELEASED"))  # old item-5 log no longer written
 
@@ -145,7 +145,7 @@ class UsageMetering(unittest.TestCase):
         self.assertEqual(out["usage"][0]["before"]["state"], "not_read")
         self.assertEqual(self._ledger()[0]["delta"], "unknown")
 
-    def test_post_reader_throws_result_still_written(self):
+    def test_post_reader_throws_result_still_written(self):  # l298
         n = {"i": 0}
         def reader(h):
             n["i"] += 1
@@ -157,7 +157,7 @@ class UsageMetering(unittest.TestCase):
         self.assertFalse(row["parse_ok"]); self.assertEqual(row["post"]["state"], "read_failed")
         self.assertEqual(out["attempts"][0]["status"], "done")
 
-    def test_reads_async_never_hold_call_and_overhead_logged(self):  # 
+    def test_reads_async_never_hold_call_and_overhead_logged(self):  # l300 log-only, l298 own field
         import time as T
         seen = {}
         def reader(h):
@@ -170,7 +170,7 @@ class UsageMetering(unittest.TestCase):
         ov = self._ledger()[0]["usage_read_overhead_s"]
         self.assertGreaterEqual(ov["pre"], 0.5); self.assertGreaterEqual(ov["post"], 0.5); self.assertFalse(ov["blocking"])
 
-    def test_read_timeout_logged_read_failed(self):
+    def test_read_timeout_logged_read_failed(self):  # l300
         import time as T
         old = LV._async_read.READ_WAIT_S; LV._async_read.READ_WAIT_S = 0.2
         try:
@@ -181,7 +181,7 @@ class UsageMetering(unittest.TestCase):
         row = self._ledger()[0]
         self.assertEqual((row["pre"]["state"], row["post"]["state"], row["parse_ok"]), ("read_failed", "read_failed", False))
 
-    def test_reap_runs_before_post_read(self):
+    def test_reap_runs_before_post_read(self):  # r3 follow-up 2
         import time as T
         ev = []
         def reader(h):
@@ -200,7 +200,7 @@ class UsageMetering(unittest.TestCase):
         self.assertEqual(kinds[i_reap + 1:], ["read"])       # the post read starts only after the reap
         self.assertEqual(out["reaped"][0]["pids"], [4242]); self.assertEqual(out["reaped"][0]["when"], "before_post_read")
 
-    def test_reader_killed_at_read_limit(self):
+    def test_reader_killed_at_read_limit(self):  # r3 follow-up 3
         import time as T, sys as S, usage_layer as UL
         old = LV._async_read.READ_WAIT_S; LV._async_read.READ_WAIT_S = 0.5
         seen = {}

@@ -1,0 +1,48 @@
+{
+  "_readme": [
+    "Routing policy for every process. The machine file densityrouter.config names one profile under routing.profile.",
+    "It does not carry these numbers. A missing profile name selects density.",
+    "density composes the breaker counts, the class durations, the 0.10 floor, and the remaining-percent zones.",
+    "clutch uses one 300 s cooldown for every failure class. Its zone bands are the density bands.",
+    "nidhi-shared uses a 0.40 floor, skips only when remaining is under the floor, and reserve-skips unknown remaining.",
+    "nourhelmi uses the 0.10 floor and reserve-skips cursor when its remaining is unknown.",
+    "density effort_sent is true. clutch, nidhi-shared, and nourhelmi do not send an effort flag.",
+    "custom is written by panel.py. It is absent until the first save. A save leaves these four profiles as they are."
+  ],
+  "profiles": {
+    "density": {
+      "reserve_floor": 0.10,
+      "reserve_compare": "le",
+      "unknown_remaining": "keep",
+      "unknown_by_harness": {},
+      "effort_sent": true,
+      "breaker": {
+        "consecutive": 3,
+        "hourly": 5,
+        "hour_s": 3600,
+        "usage_ladder_s": [5, 10, 20, 40, 60],
+        "timed_out_s": 30,
+        "other_s": 300
+      },
+      "zones": {"green": 70, "yellow": 40, "orange": 20}
+    },
+    "clutch": {
+      "breaker": {
+        "consecutive": 3,
+        "hourly": 5,
+        "hour_s": 3600,
+        "flat_s": 300
+      }
+    },
+    "nidhi-shared": {
+      "reserve_floor": 0.40,
+      "reserve_compare": "lt",
+      "unknown_remaining": "exclude"
+    },
+    "nourhelmi": {
+      "reserve_floor": 0.10,
+      "reserve_compare": "le",
+      "unknown_by_harness": {"cursor": "exclude"}
+    }
+  }
+}

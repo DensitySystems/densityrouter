@@ -4,18 +4,18 @@ Run: python3 tests/test_harness_1d.py
 """
 import hashlib, json, os, shutil, sys, tempfile, unittest
 sys.dont_write_bytecode = True
-import os as _os; _os.environ["DENSITYROUTER_CONFIG"] = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"); assert _os.environ["DENSITYROUTER_CONFIG"].endswith(_os.path.join("fixtures", "test.config"))
+import os as _os; _os.environ.setdefault("DENSITYROUTER_CONFIG", _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"))
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); sys.path.insert(0, ROOT)
 import dispatcher as D, harness_call as HC, live as LV
 
-SECRET = "sk" + "-testkey1234567890"
+SECRET = "sk-testkey1234567890"
 
 def research(owner_line, extra=""):
     lines = []
     if owner_line:
         lines.append(owner_line)
     lines.append("Objective: Research the queue notes.")
-    lines.append("Placement: local")
+    lines.append("Placement: box")
     if extra:
         lines.append(extra)
     return "\n".join(lines) + "\n"

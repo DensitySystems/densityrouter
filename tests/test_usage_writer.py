@@ -4,7 +4,7 @@ Run: python3 tests/test_usage_writer.py
 import hashlib, json, os, re, shutil, sys, tempfile, unittest
 from datetime import datetime, timedelta
 sys.dont_write_bytecode = True
-import os as _os; _os.environ["DENSITYROUTER_CONFIG"] = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"); assert _os.environ["DENSITYROUTER_CONFIG"].endswith(_os.path.join("fixtures", "test.config"))
+import os as _os; _os.environ.setdefault("DENSITYROUTER_CONFIG", _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"))
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); sys.path.insert(0, ROOT)
 import dispatcher as D
 import usage_writer as UW
@@ -124,7 +124,7 @@ class UsageWriterTests(unittest.TestCase):
         self.assertEqual(datetime.fromisoformat(snap["reset_at"]), reset)
         self._assert_disk(udir, h, snap)
 
-    def test_writer_refuses_async_fake(self):  # async-fake is not part of the router
+    def test_writer_refuses_async_fake(self):  # t1076u / l295: async-fake is not part of the router
         udir = self._udir("bot")
         with self.assertRaises(ValueError):
             UW.write_snapshot("async-fake", now=_wall(2026, 8, 2, 9), udir=udir)

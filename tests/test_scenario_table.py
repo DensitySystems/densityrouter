@@ -6,7 +6,7 @@ Run: python3 tests/test_scenario_table.py
 import copy, hashlib, json, os, shutil, subprocess, sys, tempfile, unittest
 from datetime import datetime, timedelta
 sys.dont_write_bytecode = True
-import os as _os; _os.environ["DENSITYROUTER_CONFIG"] = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"); assert _os.environ["DENSITYROUTER_CONFIG"].endswith(_os.path.join("fixtures", "test.config"))
+import os as _os; _os.environ.setdefault("DENSITYROUTER_CONFIG", _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"))
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); sys.path.insert(0, ROOT)
 import dispatcher as D
 import live as LV
@@ -230,14 +230,12 @@ class ScenarioTable(unittest.TestCase):
         self.assertEqual(r["task_type"], "research")
         self.assertFalse(r["lan"])
         gb = self._row(r, h)
-        agy = self._row(r, "agy-gemini")
         self.assertEqual(gb["usage"], "fresh")
-        self.assertEqual(agy["usage"], "fresh")
-        self.assertEqual(gb["H"], agy["H"])
         self.assertGreater(gb["H"], 0)
         self.assertGreater(gb["U"], 0.80)
-        names = [row["harness"] for row in r["ranked"]]
-        self.assertLess(names.index("grok-build"), names.index("agy-gemini"))
+        agy_why = next(why for name, why in r["skipped"] if name == "agy-gemini")
+        self.assertIn("reserve", agy_why)
+        self.assertEqual(r["ranked"][0]["harness"], "grok-build")
 
     def test_scenario_s8_aged_external_ranks_below_fresh(self):
         udir = self._udir("s8")

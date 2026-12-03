@@ -1,11 +1,13 @@
 import json, os, subprocess, sys, tempfile, time, threading, unittest
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
-import os as _os; _os.environ["DENSITYROUTER_CONFIG"] = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"); assert _os.environ["DENSITYROUTER_CONFIG"].endswith(_os.path.join("fixtures", "test.config"))
+import os as _os; _os.environ.setdefault("DENSITYROUTER_CONFIG", _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "fixtures", "test.config"))
 sys.path.insert(0, ROOT); import dispatcher as D
 CAP = D.load(os.path.join(ROOT, "capability-map.json")); CAPS = D.load(os.path.join(ROOT, "caps.json"))
 import drconfig as _C
 PK = (_C.path("packets_dir") or "") + "/"; LEDGER = _C.path("go_ledger"); RUNS = _C.path("runs")
-PAST = ["PACKET-EXAMPLE-A.md", "PACKET-EXAMPLE-B.md", "PACKET-EXAMPLE-C.md"]
+PAST = ["PACKET-HARNESS-DISPATCHER-DESIGN-20261024-r3.md", "PACKET-HARNESSROUTER-EVAL-20261024.md",
+        "PACKET-HARNESSROUTER-ISOLATION-DESIGN-20261024.md", "PACKET-DENSITYFORGE-DB-FIX-20261024-r3.md",
+        "PACKET-HARNESS-DISPATCHER-BUILD-20261024.md"]
 
 class T(unittest.TestCase):
     def setUp(self):
@@ -28,7 +30,7 @@ class T(unittest.TestCase):
     # M2
     def test_m2_sha_in_known_field_passes(self):
         s64 = "4b0e58e34dccf717e80b1f20be076cf23a0f20bea03715190743e78a6bcdfa2b"
-        out, h = D.redact({"packet_sha": s64, "sha": "abcdef123456", "commit": "0123456789ab"}); print("\n  M2 pass:", out, h)
+        out, h = D.redact({"packet_sha": s64, "sha": "4b0e58e34dcc", "commit": "8dd288a1b2c3"}); print("\n  M2 pass:", out, h)
         self.assertEqual(h, 0); self.assertEqual(out["packet_sha"], s64)
     def test_m2_hex_in_free_text_redacted(self):
         out, h = D.redact({"note": "token deadbeefdeadbeefdeadbeefcafebabe0011 here", "sha": "nothex-but-long-value-zzzz"})
