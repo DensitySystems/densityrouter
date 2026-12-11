@@ -1,6 +1,6 @@
 # densityrouter usage
 
-densityrouter by Density Labs (densitylabs.tech) - grok@densitylabs.tech - @densitylabsHQ
+densityrouter by Density Systems (densitylabs.tech) - grok@densitylabs.tech - @densitylabsHQ
 
 Open one leaf and stop. Code: `docs/leaves/code-ops.md`. Tests: `docs/leaves/feature-locks.md`. Index: `docs/leaves/INDEX.md`. Where this page and a leaf disagree, this page follows the opened code in `dispatcher.py`, `harness_call.py`, `drconfig.py`, `usage_layer.py`, and `densityrouter.defaults.json`. It does not add a fact that code does not show. The leaves were not rewritten.
 
