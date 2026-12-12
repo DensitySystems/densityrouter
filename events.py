@@ -31,6 +31,7 @@ KEYS = (
 KINDS = frozenset({
     "handoff", "claim", "dispatch", "start", "commit", "block",
     "done", "error", "heartbeat", "rate", "revert", "usage",
+    "status", "note",
 })
 GENESIS = "0" * 64
 _DAY = re.compile(r"^(\d{4}-\d{2}-\d{2})\.jsonl$")

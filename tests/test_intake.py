@@ -82,11 +82,9 @@ class IntakeSnapshots(unittest.TestCase):
         row_c = _load("03-row-c.json")
         row_d = _load("04-row-d.json")
         note = _load("05-note-a.json")
-        status_kind = "status" if "status" in events.KINDS else "heartbeat"
-        note_kind = "note" if "note" in events.KINDS else "heartbeat"
         emitted = intake.ingest(self._stage())
         self.assertEqual([row["kind"] for row in emitted], [
-            "handoff", status_kind, "claim", "block", "done", note_kind,
+            "handoff", "status", "claim", "block", "done", "note",
         ])
         ready, progress, claim, blocked, done, noted = emitted
         self.assertEqual(ready["task"], row_a["ID"] + " " + row_a["page id"])

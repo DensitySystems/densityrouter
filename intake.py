@@ -87,12 +87,6 @@ def _same_snapshot(rec, page_id, edit_time):
     return stored_page == page_id and rec.get("edit_time") == edit_time
 
 
-def _kind(name, stand_in):
-    if name in events.KINDS:
-        return name
-    return stand_in
-
-
 def _read_folder(folder):
     boards = []
     notes = []
@@ -185,7 +179,7 @@ def _ingest_scoreboard(state, snap):
         elif new_status == "Done":
             kind = "done"
         elif new_status:
-            kind = _kind("status", "heartbeat")
+            kind = "status"
         if kind:
             emitted.append(_emit(run_id, kind, new_claim, task, new_status, repo, summary))
     if new_claim and new_claim != old_claim:
@@ -226,7 +220,7 @@ def _ingest_note(state, snap):
     if (not had_record) or (date_changed and changed):
         emitted.append(_emit(
             run_id,
-            _kind("note", "heartbeat"),
+            "note",
             fields["From"],
             fields["related row"] + " " + page_id,
             fields["Status"],
