@@ -782,23 +782,19 @@ def run_bits(text, route, harness, pinned, sha12):
         pinned,
     )
 
-def format_event_summary(harness, effort, sha12, pinned, tail=""):
-    """append_event cannot store these three fields, so they live in the summary."""
-    harness = "" if not harness else str(harness)
-    effort = "" if not effort else str(effort)
-    sha12 = "" if not sha12 else str(sha12).lower()
+def format_event_summary(pinned, tail=""):
+    """Summary is pinned=true or pinned=false, then the status tail when one is set."""
     flag = "true" if pinned else "false"
-    prefix = "harness=%s effort=%s packet_sha12=%s pinned=%s" % (harness, effort, sha12, flag)
     tail = "" if tail is None else str(tail)
     if tail:
-        return prefix + " " + tail
-    return prefix
+        return "pinned=%s %s" % (flag, tail)
+    return "pinned=%s" % flag
 
 def kill_reason():
     return "KILLED: %s present; refusing to act." % KILL
 
-def append_router_event(run_id, kind, status, summary, state_dir=None):
-    """Append one event under state_dir/events. Does not put harness on the row."""
+def append_router_event(run_id, kind, status, summary, state_dir=None, harness="", effort="", packet_sha12=""):
+    """Append one event under state_dir/events. harness, effort, and packet_sha12 are stored on the row."""
     import events as event_log
     key = "DISPATCH_STATE"
     current = os.environ.get(key)
@@ -806,7 +802,13 @@ def append_router_event(run_id, kind, status, summary, state_dir=None):
     if swap:
         os.environ[key] = state_dir
     try:
-        return event_log.append_event(run_id, kind, status=status or "", summary=summary or "")
+        sha12 = "" if not packet_sha12 else str(packet_sha12).lower()
+        return event_log.append_event(
+            run_id, kind, status=status or "", summary=summary or "",
+            harness="" if harness is None else str(harness),
+            effort="" if effort is None else str(effort),
+            packet_sha12=sha12,
+        )
     finally:
         if swap:
             if current is None:
@@ -832,8 +834,11 @@ def emit_kill_peek(packet, pin=None, state_dir=None):
     """Block event before check_kill. Packet is read only for Run and sha."""
     run_id, sha12 = _peek_run_sha(packet)
     harness = pin if isinstance(pin, str) else ""
-    summary = format_event_summary(harness, "", sha12, bool(harness), kill_reason())
-    append_router_event(run_id, "block", kill_reason(), summary, state_dir=state_dir)
+    summary = format_event_summary(bool(harness), kill_reason())
+    append_router_event(
+        run_id, "block", kill_reason(), summary, state_dir=state_dir,
+        harness=harness, effort="", packet_sha12=sha12,
+    )
 
 def _emit_dry_result(text, out, ok):
     handoff = out.get("handoff") or {}
@@ -842,12 +847,18 @@ def _emit_dry_result(text, out, ok):
     pinned = bool(named) and named == harness
     ctx = run_bits(text, out.get("route"), harness, pinned, (handoff.get("packet_sha") or "")[:12])
     if ok:
-        summary = format_event_summary(ctx.harness, ctx.effort, ctx.sha12, ctx.pinned)
-        append_router_event(ctx.run_id, "dispatch", "dry-run", summary)
+        summary = format_event_summary(ctx.pinned)
+        append_router_event(
+            ctx.run_id, "dispatch", "dry-run", summary,
+            harness=ctx.harness, effort=ctx.effort, packet_sha12=ctx.sha12,
+        )
         return
     status = handoff.get("status") or "HOLD"
-    summary = format_event_summary(ctx.harness, ctx.effort, ctx.sha12, ctx.pinned, status)
-    append_router_event(ctx.run_id, "block", status, summary)
+    summary = format_event_summary(ctx.pinned, status)
+    append_router_event(
+        ctx.run_id, "block", status, summary,
+        harness=ctx.harness, effort=ctx.effort, packet_sha12=ctx.sha12,
+    )
 
 def _fallback_name(name):
     """Route harness for a packet token, or None when that name is not routed."""

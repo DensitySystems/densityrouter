@@ -76,9 +76,12 @@ class EventChain(unittest.TestCase):
         for flag, key in (
             ("--actor", "actor"), ("--task", "task"), ("--status", "status"),
             ("--repo", "repo"), ("--commit", "commit"), ("--summary", "summary"),
+            ("--harness", "harness"), ("--effort", "effort"),
+            ("--packet-sha12", "packet_sha12"), ("--parent-id", "parent_id"),
+            ("--tokens", "tokens"), ("--cost", "cost"),
         ):
             if key in fields:
-                args.extend([flag, fields[key]])
+                args.extend([flag, str(fields[key])])
         result = self._run(*args)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, "")
@@ -280,6 +283,125 @@ class EventChain(unittest.TestCase):
         self.assertEqual(result.stdout, "")
         self.assertEqual(result.stderr.splitlines(), ["warning: event write failed"])
         self.assertEqual(self._paths(), [])
+
+    def test_append_and_emit_store_optional_fields(self):
+        self.assertEqual(E.KEYS, ORDER)
+        written = E.append_event(
+            "run-fields", "dispatch",
+            harness="cursor", effort="max", packet_sha12="abc123def456",
+            parent_id="parent-9", tokens=12, cost=1.5, summary="pinned=true",
+        )
+        row = [item for item in self._rows() if item["id"] == written["id"]][0]
+        self.assertEqual(list(row), list(ORDER))
+        self.assertEqual(row["harness"], "cursor")
+        self.assertEqual(row["effort"], "max")
+        self.assertEqual(row["packet_sha12"], "abc123def456")
+        self.assertEqual(row["parent_id"], "parent-9")
+        self.assertEqual(row["tokens"], 12)
+        self.assertIs(type(row["tokens"]), int)
+        self.assertEqual(row["cost"], 1.5)
+        self.assertIs(type(row["cost"]), float)
+        self.assertEqual(row["summary"], "pinned=true")
+        self.assertNotIn("12", row["summary"])
+        self.assertNotIn("1.5", row["summary"])
+        zero = E.append_event("run-zero", "note", tokens=0, cost=0, summary="zeros")
+        stored = [item for item in self._rows() if item["id"] == zero["id"]][0]
+        self.assertEqual(stored["tokens"], 0)
+        self.assertIs(type(stored["tokens"]), int)
+        self.assertEqual(stored["cost"], 0)
+        self.assertIs(type(stored["cost"]), int)
+        self.assertEqual(stored["harness"], "")
+        self.assertEqual(stored["summary"], "zeros")
+        omitted = E.append_event("run-omit", "start", summary="plain")
+        self.assertEqual(omitted["harness"], "")
+        self.assertEqual(omitted["effort"], "")
+        self.assertEqual(omitted["packet_sha12"], "")
+        self.assertEqual(omitted["parent_id"], "")
+        self.assertIsNone(omitted["tokens"])
+        self.assertIsNone(omitted["cost"])
+        self.assertEqual(omitted["summary"], "plain")
+        emitted = self._emit(
+            "done",
+            harness="grok-build",
+            effort="low",
+            packet_sha12="def456abc123",
+            parent_id="parent-emit",
+            tokens=0,
+            cost=1.25,
+            summary="pinned=false done",
+        )
+        self.assertEqual(list(emitted), list(ORDER))
+        self.assertEqual(emitted["harness"], "grok-build")
+        self.assertEqual(emitted["effort"], "low")
+        self.assertEqual(emitted["packet_sha12"], "def456abc123")
+        self.assertEqual(emitted["parent_id"], "parent-emit")
+        self.assertEqual(emitted["tokens"], 0)
+        self.assertIs(type(emitted["tokens"]), int)
+        self.assertEqual(emitted["cost"], 1.25)
+        self.assertIs(type(emitted["cost"]), float)
+        self.assertEqual(emitted["summary"], "pinned=false done")
+        self.assertNotIn("1.25", emitted["summary"])
+        blank = self._emit("rate", summary="no extras")
+        self.assertEqual(blank["harness"], "")
+        self.assertEqual(blank["effort"], "")
+        self.assertEqual(blank["packet_sha12"], "")
+        self.assertEqual(blank["parent_id"], "")
+        self.assertIsNone(blank["tokens"])
+        self.assertIsNone(blank["cost"])
+        self.assertTrue(E.verify_chain())
+        self.assertEqual(self._run("verify").returncode, 0)
+
+    def test_old_and_new_lines_verify_on_one_day(self):
+        old = E.append_event(
+            "run-old", "dispatch",
+            summary="harness=cursor effort=low packet_sha12=abc123def456 pinned=false",
+        )
+        self.assertEqual(old["harness"], "")
+        self.assertEqual(old["effort"], "")
+        self.assertEqual(old["packet_sha12"], "")
+        self.assertIsNone(old["tokens"])
+        self.assertIsNone(old["cost"])
+        self.assertIn("harness=", old["summary"])
+        self.assertIn("effort=", old["summary"])
+        self.assertIn("packet_sha12=", old["summary"])
+        for key in ORDER:
+            if key == "summary" or not isinstance(old[key], str):
+                continue
+            self.assertNotIn("harness=", old[key])
+            self.assertNotIn("effort=", old[key])
+            self.assertNotIn("packet_sha12=", old[key])
+        new = E.append_event(
+            "run-new", "block",
+            harness="cursor", effort="low", packet_sha12="abc123def456",
+            parent_id="run-old", tokens=3, cost=0.5, summary="pinned=false HOLD",
+        )
+        self.assertEqual(list(old), list(ORDER))
+        self.assertEqual(list(new), list(ORDER))
+        self.assertEqual(old["prev"], GENESIS)
+        self.assertEqual(new["prev"], old["hash"])
+        self.assertEqual(new["harness"], "cursor")
+        self.assertEqual(new["effort"], "low")
+        self.assertEqual(new["packet_sha12"], "abc123def456")
+        self.assertEqual(new["parent_id"], "run-old")
+        self.assertEqual(new["tokens"], 3)
+        self.assertIs(type(new["tokens"]), int)
+        self.assertEqual(new["cost"], 0.5)
+        self.assertIs(type(new["cost"]), float)
+        self.assertEqual(new["summary"], "pinned=false HOLD")
+        self.assertNotIn("harness=", new["summary"])
+        self.assertNotIn("effort=", new["summary"])
+        self.assertNotIn("packet_sha12=", new["summary"])
+        day = old["at"][:10]
+        self.assertEqual(new["at"][:10], day)
+        rows = self._rows()
+        self.assertEqual([item["id"] for item in rows], [old["id"], new["id"]])
+        self.assertEqual(rows[0]["hash"], canon_hash(rows[0]))
+        self.assertEqual(rows[1]["hash"], canon_hash(rows[1]))
+        self.assertEqual(rows[1]["prev"], rows[0]["hash"])
+        self.assertTrue(E.verify_chain(day))
+        self.assertTrue(E.verify_chain())
+        self.assertEqual(self._run("verify", "--day", day).returncode, 0)
+        self.assertEqual(self._run("verify").returncode, 0)
 
 
 if __name__ == "__main__":

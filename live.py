@@ -105,8 +105,11 @@ def _terminal_kind(status, called):
     return "block"
 
 def _emit_bits(ctx, kind, status, state_dir, tail=False):
-    summary = D.format_event_summary(ctx.harness, ctx.effort, ctx.sha12, ctx.pinned, status if tail else "")
-    D.append_router_event(ctx.run_id, kind, status, summary, state_dir=state_dir)
+    summary = D.format_event_summary(ctx.pinned, status if tail else "")
+    D.append_router_event(
+        ctx.run_id, kind, status, summary, state_dir=state_dir,
+        harness=ctx.harness, effort=ctx.effort, packet_sha12=ctx.sha12,
+    )
 
 def _sent_effort(route, harness):
     """Effort word on this harness's ranked row when the active profile sends it."""

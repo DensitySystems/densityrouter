@@ -123,11 +123,16 @@ class RunEvents(unittest.TestCase):
         row = rows[0]
         self.assertEqual(row["kind"], "dispatch")
         self.assertEqual(row["status"], "dry-run")
-        self.assertEqual(row["harness"], "")
-        self.assertEqual(row["effort"], "")
-        self.assertEqual(row["packet_sha12"], "")
-        expected = "harness=%s effort=low packet_sha12=%s pinned=false" % (harness, sha12)
-        self.assertEqual(row["summary"], expected)
+        self.assertEqual(row["harness"], harness)
+        self.assertEqual(row["effort"], "low")
+        self.assertEqual(row["packet_sha12"], sha12)
+        self.assertEqual(row["parent_id"], "")
+        self.assertIsNone(row["tokens"])
+        self.assertIsNone(row["cost"])
+        self.assertEqual(row["summary"], "pinned=false")
+        self.assertNotIn("harness=", row["summary"])
+        self.assertNotIn("effort=", row["summary"])
+        self.assertNotIn("packet_sha12=", row["summary"])
         self.assertNotEqual(row["run_id"], out["handoff"]["job"])
         self.assertRegex(row["run_id"], RUN_NEW)
         self.assertEqual(self._raw().count("\n"), 1)
@@ -166,7 +171,12 @@ class RunEvents(unittest.TestCase):
         self.assertNotIn("hidden-id", row["run_id"])
         self.assertNotEqual(row["run_id"], "second-id")
         self.assertNotEqual(row["run_id"], out["handoff"]["job"])
-        self.assertIn("packet_sha12=%s" % sha12, row["summary"])
+        self.assertEqual(row["packet_sha12"], sha12)
+        self.assertEqual(row["effort"], "low")
+        self.assertEqual(row["summary"], "pinned=false")
+        self.assertNotIn("packet_sha12=", row["summary"])
+        self.assertNotIn("harness=", row["summary"])
+        self.assertNotIn("effort=", row["summary"])
         self.assertEqual(row["status"], "dry-run")
 
     def test_packet_harness_sets_pinned(self):
@@ -176,10 +186,13 @@ class RunEvents(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(out["handoff"]["would_send_to"], "cursor")
         row = self._rows()[0]
-        self.assertEqual(row["summary"], "harness=cursor effort=max packet_sha12=%s pinned=true" % sha12)
-        self.assertEqual(row["harness"], "")
-        self.assertEqual(row["effort"], "")
-        self.assertEqual(row["packet_sha12"], "")
+        self.assertEqual(row["summary"], "pinned=true")
+        self.assertEqual(row["harness"], "cursor")
+        self.assertEqual(row["effort"], "max")
+        self.assertEqual(row["packet_sha12"], sha12)
+        self.assertNotIn("harness=", row["summary"])
+        self.assertNotIn("effort=", row["summary"])
+        self.assertNotIn("packet_sha12=", row["summary"])
 
     def test_offline_live_is_one_dry_run_event(self):
         path, ledger, runs, sha12 = self._packet("PACKET-OFF.md", BASE + "Run: off-id\nEffort: low\n")
@@ -199,12 +212,13 @@ class RunEvents(unittest.TestCase):
         self.assertEqual(rows[0]["status"], "dry-run")
         self.assertEqual(rows[0]["run_id"], "off-id")
         harness = out["handoff"]["would_send_to"]
-        self.assertEqual(
-            rows[0]["summary"],
-            "harness=%s effort=low packet_sha12=%s pinned=false" % (harness, sha12),
-        )
-        self.assertEqual(rows[0]["harness"], "")
-        self.assertEqual(rows[0]["packet_sha12"], "")
+        self.assertEqual(rows[0]["summary"], "pinned=false")
+        self.assertEqual(rows[0]["harness"], harness)
+        self.assertEqual(rows[0]["effort"], "low")
+        self.assertEqual(rows[0]["packet_sha12"], sha12)
+        self.assertNotIn("harness=", rows[0]["summary"])
+        self.assertNotIn("effort=", rows[0]["summary"])
+        self.assertNotIn("packet_sha12=", rows[0]["summary"])
 
     def test_live_fake_call_writes_dispatch_then_done(self):
         path, ledger, runs, sha12 = self._packet("PACKET-LIVE.md", BASE + "Run: live-id\nEffort: low\n")
@@ -229,12 +243,18 @@ class RunEvents(unittest.TestCase):
         self.assertEqual(rows[0]["run_id"], rows[1]["run_id"])
         self.assertEqual(rows[1]["status"], out["handoff"]["status"])
         self.assertIn("(done)", rows[1]["status"])
-        prefix = "harness=%s effort=low packet_sha12=%s pinned=false" % (calls[0], sha12)
-        self.assertEqual(rows[0]["summary"], prefix)
-        self.assertTrue(rows[1]["summary"].startswith(prefix + " "))
-        self.assertEqual(rows[0]["harness"], "")
-        self.assertEqual(rows[1]["effort"], "")
-        self.assertEqual(rows[1]["packet_sha12"], "")
+        self.assertEqual(rows[0]["summary"], "pinned=false")
+        self.assertEqual(rows[1]["summary"], "pinned=false " + rows[1]["status"])
+        for row in rows:
+            self.assertEqual(row["harness"], calls[0])
+            self.assertEqual(row["effort"], "low")
+            self.assertEqual(row["packet_sha12"], sha12)
+            self.assertEqual(row["parent_id"], "")
+            self.assertIsNone(row["tokens"])
+            self.assertIsNone(row["cost"])
+            self.assertNotIn("harness=", row["summary"])
+            self.assertNotIn("effort=", row["summary"])
+            self.assertNotIn("packet_sha12=", row["summary"])
         self.assertNotEqual(os.environ.get("DISPATCH_LIVE"), "1")
 
     def test_live_fake_call_error_and_pending(self):
@@ -277,8 +297,13 @@ class RunEvents(unittest.TestCase):
         self.assertEqual(rows[0]["status"], "HOLD")
         self.assertEqual(rows[0]["status"], out["handoff"]["status"])
         self.assertEqual(rows[0]["run_id"], "hold-id")
-        self.assertIn("packet_sha12=%s" % sha12, rows[0]["summary"])
-        self.assertIn("pinned=false", rows[0]["summary"])
+        self.assertEqual(rows[0]["packet_sha12"], sha12)
+        self.assertEqual(rows[0]["effort"], "low")
+        self.assertTrue(rows[0]["harness"])
+        self.assertEqual(rows[0]["summary"], "pinned=false HOLD")
+        self.assertNotIn("packet_sha12=", rows[0]["summary"])
+        self.assertNotIn("harness=", rows[0]["summary"])
+        self.assertNotIn("effort=", rows[0]["summary"])
         self.assertNotIn("dispatch", [row["kind"] for row in rows])
 
     def test_live_hold_before_call_is_only_a_block(self):
@@ -301,7 +326,7 @@ class RunEvents(unittest.TestCase):
         self.assertEqual(rows[0]["status"], "HOLD (live: dry-run checks failed, nothing sent)")
 
     def test_live_pin_redaction_and_lease_holds(self):
-        path, ledger, runs, _sha = self._packet("PACKET-PINHOLD.md", BASE + "Effort: low\nRun: pin-hold\n")
+        path, ledger, runs, sha12 = self._packet("PACKET-PINHOLD.md", BASE + "Effort: low\nRun: pin-hold\n")
         calls = []
 
         def fake(h, job=None, **_k):
@@ -315,8 +340,13 @@ class RunEvents(unittest.TestCase):
         self.assertEqual(row["run_id"], "pin-hold")
         self.assertEqual(row["status"], out["handoff"]["status"])
         self.assertIn("pinned harness not-a-harness refused", row["status"])
-        self.assertTrue(row["summary"].startswith("harness=not-a-harness effort=low "))
-        self.assertIn("pinned=true", row["summary"])
+        self.assertEqual(row["harness"], "not-a-harness")
+        self.assertEqual(row["effort"], "low")
+        self.assertEqual(row["packet_sha12"], sha12)
+        self.assertEqual(row["summary"], "pinned=true " + row["status"])
+        self.assertNotIn("harness=", row["summary"])
+        self.assertNotIn("effort=", row["summary"])
+        self.assertNotIn("packet_sha12=", row["summary"])
 
         secret = "Bearer abc.def-ghi"
         path2, ledger2, runs2, _sha2 = self._packet(
@@ -363,9 +393,16 @@ class RunEvents(unittest.TestCase):
         self.assertEqual(rows[0]["run_id"], "kill-id")
         self.assertIn("KILLED", rows[0]["status"])
         self.assertIn(D.KILL, rows[0]["status"])
-        self.assertTrue(rows[0]["summary"].startswith("harness= effort= packet_sha12=%s pinned=false" % sha12))
         self.assertEqual(rows[0]["harness"], "")
-        self.assertEqual(rows[0]["packet_sha12"], "")
+        self.assertEqual(rows[0]["effort"], "")
+        self.assertEqual(rows[0]["packet_sha12"], sha12)
+        self.assertEqual(rows[0]["parent_id"], "")
+        self.assertIsNone(rows[0]["tokens"])
+        self.assertIsNone(rows[0]["cost"])
+        self.assertEqual(rows[0]["summary"], "pinned=false " + rows[0]["status"])
+        self.assertNotIn("harness=", rows[0]["summary"])
+        self.assertNotIn("effort=", rows[0]["summary"])
+        self.assertNotIn("packet_sha12=", rows[0]["summary"])
 
         os.remove(D.KILL)
         shutil.rmtree(os.path.join(self.state, "events"))
@@ -378,7 +415,13 @@ class RunEvents(unittest.TestCase):
         row = self._rows()[0]
         self.assertEqual(row["kind"], "block")
         self.assertRegex(row["run_id"], RUN_NEW)
-        self.assertTrue(row["summary"].startswith("harness= effort= packet_sha12= pinned=false"))
+        self.assertEqual(row["harness"], "")
+        self.assertEqual(row["effort"], "")
+        self.assertEqual(row["packet_sha12"], "")
+        self.assertTrue(row["summary"].startswith("pinned=false "))
+        self.assertNotIn("harness=", row["summary"])
+        self.assertNotIn("effort=", row["summary"])
+        self.assertNotIn("packet_sha12=", row["summary"])
         self.assertNotIn("packet_sha12=" + sha12, row["summary"])
 
     def test_live_kill_before_call_and_during_walk(self):

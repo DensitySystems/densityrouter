@@ -95,6 +95,59 @@ def _as_text(value):
     return str(value)
 
 
+def _stored_tokens(value):
+    if value is None:
+        return None
+    if type(value) is int:
+        return value
+    raise ValueError("bad tokens")
+
+
+def _stored_cost(value):
+    if value is None:
+        return None
+    if type(value) is int:
+        return value
+    if type(value) is float and value == value and value not in (float("inf"), float("-inf")):
+        return value
+    raise ValueError("bad cost")
+
+
+def _optional_int(value):
+    """CLI token count. Omitted stays null. A provided value is an int."""
+    if value is None or value == "":
+        return None
+    if type(value) is int:
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        body = text[1:] if text[:1] in "+-" else text
+        if body.isdigit():
+            return int(text)
+    raise ValueError("bad tokens")
+
+
+def _optional_number(value):
+    """CLI cost. Omitted stays null. A provided value is an int or a float."""
+    if value is None or value == "":
+        return None
+    if type(value) is int:
+        return value
+    if type(value) is float:
+        return _stored_cost(value)
+    if isinstance(value, str):
+        text = value.strip()
+        body = text[1:] if text[:1] in "+-" else text
+        if body.isdigit():
+            return int(text)
+        try:
+            number = float(text)
+        except ValueError:
+            raise ValueError("bad cost") from None
+        return _stored_cost(number)
+    raise ValueError("bad cost")
+
+
 def _new_id(now):
     return now.strftime("%Y%m%dT%H%M%S%fZ") + "-" + secrets.token_hex(4)
 
@@ -129,35 +182,39 @@ def previous_hash(directory, day):
     return GENESIS
 
 
-def _build(now, prev, run_id, kind, actor, task, status, repo, commit, summary):
+def _build(now, prev, run_id, kind, actor, task, status, repo, commit, summary,
+           harness, effort, packet_sha12, parent_id, tokens, cost):
     event = {
         "v": 1,
         "id": _new_id(now),
         "at": now.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
         "run_id": _as_text(run_id),
         "task": _as_text(task),
-        "parent_id": "",
+        "parent_id": _as_text(parent_id),
         "actor": _as_text(actor),
         "kind": kind,
         "status": _as_text(status),
-        "harness": "",
-        "effort": "",
-        "packet_sha12": "",
+        "harness": _as_text(harness),
+        "effort": _as_text(effort),
+        "packet_sha12": _as_text(packet_sha12),
         "repo": _as_text(repo),
         "commit": _as_text(commit),
         "summary": summary,
-        "tokens": None,
-        "cost": None,
+        "tokens": tokens,
+        "cost": cost,
         "prev": prev,
     }
     event["hash"] = event_hash(event)
     return event
 
 
-def append_event(run_id, kind, actor="", task="", status="", repo="", commit="", summary=""):
+def append_event(run_id, kind, actor="", task="", status="", repo="", commit="", summary="",
+                 harness="", effort="", packet_sha12="", parent_id="", tokens=None, cost=None):
     """Lock, read the previous hash, and append one line. Unknown kinds do not write."""
     if kind not in KINDS:
         raise ValueError("unknown kind")
+    tokens = _stored_tokens(tokens)
+    cost = _stored_cost(cost)
     summary = clean_summary(summary)
     directory = events_dir()
     os.makedirs(directory, exist_ok=True)
@@ -168,7 +225,10 @@ def append_event(run_id, kind, actor="", task="", status="", repo="", commit="",
             now = datetime.now(timezone.utc)
             day = now.strftime("%Y-%m-%d")
             prev = previous_hash(directory, day)
-            event = _build(now, prev, run_id, kind, actor, task, status, repo, commit, summary)
+            event = _build(
+                now, prev, run_id, kind, actor, task, status, repo, commit, summary,
+                harness, effort, packet_sha12, parent_id, tokens, cost,
+            )
             line = json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n"
             path = os.path.join(directory, day + ".jsonl")
             with open(path, "a", encoding="utf-8") as handle:
@@ -293,6 +353,12 @@ def _cmd_emit(args):
             repo=args.repo,
             commit=args.commit,
             summary=args.summary,
+            harness=args.harness,
+            effort=args.effort,
+            packet_sha12=args.packet_sha12,
+            parent_id=args.parent_id,
+            tokens=_optional_int(args.tokens),
+            cost=_optional_number(args.cost),
         )
     except Exception:
         print("warning: event write failed", file=sys.stderr)
@@ -313,6 +379,12 @@ def main(argv=None):
     emit.add_argument("--repo", default="")
     emit.add_argument("--commit", default="")
     emit.add_argument("--summary", default="")
+    emit.add_argument("--harness", default="")
+    emit.add_argument("--effort", default="")
+    emit.add_argument("--packet-sha12", default="")
+    emit.add_argument("--parent-id", default="")
+    emit.add_argument("--tokens", default=None)
+    emit.add_argument("--cost", default=None)
     verify = subs.add_parser("verify")
     verify.add_argument("--day", default=None)
     args = parser.parse_args(argv)
