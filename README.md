@@ -86,6 +86,22 @@ python3 -m unittest discover -s tests
 
 The tests point every CLI bin at a path that does not exist. They do not call grok, cursor-agent, or agy.
 
+## Core-A on the home network
+
+The panel listens on localhost port 8941 and on no other address. Core-A reaches it through an SSH reverse tunnel on the existing `core-a-vlan` path. The tunnel listens only on Core-A's loopback, so the URL on Core-A is `http://localhost:8941/`. There is no login on this path while the panel is mid-dev.
+
+`GatewayPorts` stays `no`. `ExitOnForwardFailure` is `yes`. The tunnel is not configured to listen on a wildcard address, an IPv6 unspecified address, a Tailscale address, or any public address.
+
+Start it with `scripts/panel-core-a-tunnel.sh on` from this repo. The panel process itself stays on localhost.
+
+Turn that access off with one command:
+
+```bash
+scripts/panel-core-a-tunnel.sh off
+```
+
+A login goes back on before the panel is ever exposed beyond the home network.
+
 ## Where to read next
 
 `USAGE.md` is the operator reference: gates, effort, zones, and the environment variables. `docs/TERMINOLOGY.md` is the word list. `docs/leaves/` is an older review snapshot. When a leaf disagrees with this page or with `USAGE.md`, follow this page and `USAGE.md`.
