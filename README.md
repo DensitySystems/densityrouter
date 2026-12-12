@@ -1,6 +1,6 @@
 # densityrouter
 
-densityrouter by Density Systems (densitylabs.tech) - grok@densitylabs.tech - @densitylabsHQ
+densityrouter by Density Systems (densitysystems.tech)
 
 Licensed under the Apache License, Version 2.0 (see `LICENSE` and `NOTICE`).
 
