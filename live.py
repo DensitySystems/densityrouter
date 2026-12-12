@@ -94,6 +94,20 @@ def _manual_harness(route, text):
         return None
     return name
 
+def _terminal_kind(status, called):
+    """done for done or PENDING. error only after a call. block for HOLD or no call."""
+    if status in ("done", "PENDING"):
+        return "done"
+    if status in ("HOLD", "KILL"):
+        return "block"
+    if called:
+        return "error"
+    return "block"
+
+def _emit_bits(ctx, kind, status, state_dir, tail=False):
+    summary = D.format_event_summary(ctx.harness, ctx.effort, ctx.sha12, ctx.pinned, status if tail else "")
+    D.append_router_event(ctx.run_id, kind, status, summary, state_dir=state_dir)
+
 def _sent_effort(route, harness):
     """Effort word on this harness's ranked row when the active profile sends it."""
     if D.C.policy().get("effort_sent") is not True:
@@ -161,33 +175,51 @@ def run(packet, ledger, runs, capmap, caps, udir=None, env=None, call_fn=None, p
     harness_call.call instead. Usage reads are async and log-only; a reader that throws or times out logs parse_ok
     false / read_failed and the result is still written.
     Caps are not a route gate (missing, null, or 0 is no ceiling)."""
+    e = os.environ if env is None else env
+    state_dir = e.get("DISPATCH_STATE") or D.C.path("state_dir")
+    if os.path.exists(D.KILL):
+        D.emit_kill_peek(packet, pin=pin, state_dir=state_dir)
     D.check_kill()
-    ok, out, hits = D.dry_run(packet, ledger, runs, capmap, caps, udir)
+    # Live records its own events. The inner check must not write a dry-run line.
+    ok, out, hits = D.dry_run(packet, ledger, runs, capmap, caps, udir, emit=False)
     out["mode"] = "live" if live_enabled(env) else "offline"
+    with open(packet) as f:
+        text = f.read()
     if pin is not None:
         pok, why = check_pin(out, pin)
         if not pok:
             out["handoff"]["status"] = f"HOLD (live: pinned harness {pin} refused: {why})"
+            refused = D.run_bits(text, out.get("route"), pin, True, (out["handoff"].get("packet_sha") or "")[:12])
+            _emit_bits(refused, "block", out["handoff"]["status"], state_dir, tail=True)
             return 7, out
         out["handoff"]["balancer_choice"] = out["route"]["ranked"][0]["harness"]
         out["handoff"]["would_send_to"] = pin
         out["handoff"]["pinned"] = True
     else:
-        with open(packet) as f:
-            named = _manual_harness((out or {}).get("route"), f.read())
+        named = _manual_harness((out or {}).get("route"), text)
         if named:
             pok, why = check_pin(out, named)
             if not pok:
                 out["handoff"]["status"] = f"HOLD (live: pinned harness {named} refused: {why})"
+                refused = D.run_bits(text, out.get("route"), named, True, (out["handoff"].get("packet_sha") or "")[:12])
+                _emit_bits(refused, "block", out["handoff"]["status"], state_dir, tail=True)
                 return 7, out
             out["handoff"]["balancer_choice"] = out["route"]["ranked"][0]["harness"]
             out["handoff"]["would_send_to"] = named
             out["handoff"]["pinned"] = True
             pin = named
+    harness = out["handoff"].get("would_send_to") or ""
+    ctx = D.run_bits(text, out.get("route"), harness, bool(out["handoff"].get("pinned")), (out["handoff"].get("packet_sha") or "")[:12])
     if not live_enabled(env):
+        if ok:
+            _emit_bits(ctx, "dispatch", "dry-run", state_dir, tail=False)
+        else:
+            _emit_bits(ctx, "block", out["handoff"].get("status") or "HOLD", state_dir, tail=True)
         return (0 if ok else 2), out                       # today's behaviour, unchanged: nothing sent
     if not ok:
-        out["handoff"]["status"] = "HOLD (live: dry-run checks failed, nothing sent)"; return 2, out
+        out["handoff"]["status"] = "HOLD (live: dry-run checks failed, nothing sent)"
+        _emit_bits(ctx, "block", out["handoff"]["status"], state_dir, tail=True)
+        return 2, out
     import harness_call as H
     import usage_layer as UL
     real_call = call_fn is None
@@ -199,12 +231,14 @@ def run(packet, ledger, runs, capmap, caps, udir=None, env=None, call_fn=None, p
     else:
         reader = lambda h: {"harness": h, "parse_ok": False, "state": "not_read", "pools": {}, "primary": None}
     job = out["handoff"]["job"]
-    with open(packet) as f: text = f.read()
     nhits = D.redact_text(text)[1]
     if nhits > 0:
         out["handoff"]["status"] = f"HOLD (live: packet has {nhits} redaction hits, refused, nothing queued)"
         out["packet_redaction_hits"] = nhits
+        _emit_bits(ctx, "block", out["handoff"]["status"], state_dir, tail=True)
         return 8, out
+    if os.path.exists(D.KILL):
+        _emit_bits(ctx, "block", D.kill_reason(), state_dir, tail=True)
     D.check_kill()
     if pin is not None:
         candidates = [pin]
@@ -219,13 +253,25 @@ def run(packet, ledger, runs, capmap, caps, udir=None, env=None, call_fn=None, p
     out["usage"] = []
     walked, hit_sum = [], 0
     last, last_h, st = None, None, None
+    dispatched = False
+
+    def _note_dispatch():
+        nonlocal dispatched
+        if dispatched:
+            return
+        _emit_bits(ctx, "dispatch", "live", state_dir, tail=False)
+        dispatched = True
+
     for h in candidates:
+        if os.path.exists(D.KILL):
+            _emit_bits(ctx, "block", D.kill_reason(), state_dir, tail=True)
         D.check_kill()
         got, msg = D.lease_acquire(job, h)
         out["lease"] = msg
         if not got:
             out["handoff"]["status"] = "HOLD (live: lease refused, nothing sent)"
             out["handoff"]["walked"] = walked
+            _emit_bits(ctx, "block", out["handoff"]["status"], state_dir, tail=True)
             return 5, out
         keep = False
         held_probe = False
@@ -261,6 +307,7 @@ def run(packet, ledger, runs, capmap, caps, udir=None, env=None, call_fn=None, p
             if sess is not None:
                 with open(packet) as f: prompt = f.read()  # packet text only; effort is not pasted here
                 H.bump(h)
+                _note_dispatch()
                 try:
                     crc, ctext, restarted = UL.grok_session_call(sess, prompt)
                 except Exception as ex:  # flagged, never 0
@@ -276,6 +323,7 @@ def run(packet, ledger, runs, capmap, caps, udir=None, env=None, call_fn=None, p
                 post_t = _async_read(lambda _h: UL.read_session_usage(sess), h)
             else:
                 argv = H.build_argv(h, text, word)
+                _note_dispatch()
                 if argv:
                     res = call_fn(h, argv=argv, job=job, packet=packet, cwd=cwd)
                 else:
@@ -346,6 +394,7 @@ def run(packet, ledger, runs, capmap, caps, udir=None, env=None, call_fn=None, p
     out["redaction_hits"] = hits + hit_sum
     out["handoff"]["status"] = f"ROUTED LIVE -> {last_h} ({st})"
     out["handoff"]["walked"] = walked
+    _emit_bits(ctx, _terminal_kind(st, dispatched), out["handoff"]["status"], state_dir, tail=True)
     return (0 if st in ("done", "PENDING") else 6), out
 
 def main(argv=None):

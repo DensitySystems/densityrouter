@@ -14,7 +14,7 @@ PRECEDENCE (CA M3), one order, everywhere:
      The density profile skips a pool whose remaining fraction is at or under 0.10.
      0.4 above is the usage exponent. The floor number lives in densityrouter.defaults.json.
 """
-import argparse, fcntl, hashlib, json, os, re, sys, time
+import argparse, fcntl, hashlib, json, os, re, secrets, sys, time
 from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -684,9 +684,9 @@ def _write_effort(item, effort=None, why=None, requested=None, source=None):
         item["effort_from"] = source
 
 # Same heading shape as Objective. Effort and Difficulty are one word.
-# Harness and Model are one route-harness name. The first of each pair wins.
+# Harness and Model are one route-harness name. Run is one id. The first of each wins.
 _SELECT_RE = re.compile(
-    r"(?im)^[ \t]*(?:\d+\.[ \t]*)?\**(?P<key>Effort|Difficulty|Harness|Model)\**[ \t]*:[ \t]*(?P<val>[^\n]+)$")
+    r"(?im)^[ \t]*(?:\d+\.[ \t]*)?\**(?P<key>Effort|Difficulty|Harness|Model|Run)\**[ \t]*:[ \t]*(?P<val>[^\n]+)$")
 
 def _select_token(raw):
     text = (raw or "").strip().strip("*_`\"'").strip()
@@ -696,11 +696,14 @@ def _select_token(raw):
     return tok or None
 
 def packet_select(text):
-    """(effort word or None, harness token or None) from packet lines. No line leaves both empty."""
+    """(effort word or None, harness token or None) from packet lines. No line leaves both empty.
+    A Run line is not an effort or a harness."""
     effort = None
     harness = None
     for m in _SELECT_RE.finditer(text or ""):
         key = m.group("key").lower()
+        if key == "run":
+            continue
         val = _select_token(m.group("val"))
         if not val:
             continue
@@ -710,6 +713,141 @@ def packet_select(text):
         elif harness is None:
             harness = val
     return effort, harness
+
+def packet_run(text):
+    """First non-blank Run token, or None. Blank does not block a later Run line."""
+    for m in _SELECT_RE.finditer(text or ""):
+        if m.group("key").lower() != "run":
+            continue
+        val = _select_token(m.group("val"))
+        if val:
+            return val
+    return None
+
+def new_run_id():
+    """Timestamp plus random hex. Not the job hash."""
+    now = datetime.now(timezone.utc)
+    return now.strftime("%Y%m%dT%H%M%S%fZ") + "-" + secrets.token_hex(4)
+
+def packet_pin_name(text, route):
+    """Ranked harness named by a packet Harness or Model line, else None."""
+    route = route or {}
+    why = route.get("decided_by")
+    prefix = "packet harness -> "
+    if isinstance(why, str) and why.startswith(prefix):
+        name = why[len(prefix):].strip().split()
+        if name:
+            return name[0]
+    _word, token = packet_select(text or "")
+    name = _fallback_name(token)
+    if not name:
+        return None
+    row = next((r for r in (route.get("ranked") or []) if r.get("harness") == name), None)
+    if not isinstance(row, dict) or row.get("score") is None:
+        return None
+    return name
+
+def summary_effort(text, route, harness):
+    """Packet Effort or Difficulty word, else the word that would be sent, else empty."""
+    selected, _token = packet_select(text or "")
+    if selected:
+        return selected
+    if C.policy().get("effort_sent") is not True:
+        return ""
+    row = next((r for r in ((route or {}).get("ranked") or []) if r.get("harness") == harness), None)
+    if not isinstance(row, dict):
+        return ""
+    word = row.get("effort")
+    if isinstance(word, str) and word != "":
+        return word
+    return ""
+
+class _RunBits:
+    __slots__ = ("run_id", "harness", "effort", "sha12", "pinned")
+
+    def __init__(self, run_id, harness, effort, sha12, pinned):
+        self.run_id = run_id
+        self.harness = "" if harness is None else str(harness)
+        self.effort = "" if effort is None else str(effort)
+        self.sha12 = ("" if not sha12 else str(sha12).lower())[:12]
+        self.pinned = bool(pinned)
+
+def run_bits(text, route, harness, pinned, sha12):
+    """One invocation's run id and the summary prefix. The job hash is not the id."""
+    return _RunBits(
+        packet_run(text) or new_run_id(),
+        harness,
+        summary_effort(text, route, harness),
+        sha12,
+        pinned,
+    )
+
+def format_event_summary(harness, effort, sha12, pinned, tail=""):
+    """append_event cannot store these three fields, so they live in the summary."""
+    harness = "" if not harness else str(harness)
+    effort = "" if not effort else str(effort)
+    sha12 = "" if not sha12 else str(sha12).lower()
+    flag = "true" if pinned else "false"
+    prefix = "harness=%s effort=%s packet_sha12=%s pinned=%s" % (harness, effort, sha12, flag)
+    tail = "" if tail is None else str(tail)
+    if tail:
+        return prefix + " " + tail
+    return prefix
+
+def kill_reason():
+    return "KILLED: %s present; refusing to act." % KILL
+
+def append_router_event(run_id, kind, status, summary, state_dir=None):
+    """Append one event under state_dir/events. Does not put harness on the row."""
+    import events as event_log
+    key = "DISPATCH_STATE"
+    current = os.environ.get(key)
+    swap = bool(state_dir) and current != state_dir
+    if swap:
+        os.environ[key] = state_dir
+    try:
+        return event_log.append_event(run_id, kind, status=status or "", summary=summary or "")
+    finally:
+        if swap:
+            if current is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = current
+
+def _peek_run_sha(packet):
+    """(run id, sha12). Unreadable packet -> a new id and an empty sha."""
+    try:
+        with open(packet, "rb") as handle:
+            raw = handle.read()
+    except OSError:
+        return new_run_id(), ""
+    sha12 = hashlib.sha256(raw).hexdigest()[:12]
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeError:
+        text = raw.decode("utf-8", "replace")
+    return packet_run(text) or new_run_id(), sha12
+
+def emit_kill_peek(packet, pin=None, state_dir=None):
+    """Block event before check_kill. Packet is read only for Run and sha."""
+    run_id, sha12 = _peek_run_sha(packet)
+    harness = pin if isinstance(pin, str) else ""
+    summary = format_event_summary(harness, "", sha12, bool(harness), kill_reason())
+    append_router_event(run_id, "block", kill_reason(), summary, state_dir=state_dir)
+
+def _emit_dry_result(text, out, ok):
+    handoff = out.get("handoff") or {}
+    harness = handoff.get("would_send_to") or ""
+    named = packet_pin_name(text, out.get("route"))
+    pinned = bool(named) and named == harness
+    ctx = run_bits(text, out.get("route"), harness, pinned, (handoff.get("packet_sha") or "")[:12])
+    if ok:
+        summary = format_event_summary(ctx.harness, ctx.effort, ctx.sha12, ctx.pinned)
+        append_router_event(ctx.run_id, "dispatch", "dry-run", summary)
+        return
+    status = handoff.get("status") or "HOLD"
+    summary = format_event_summary(ctx.harness, ctx.effort, ctx.sha12, ctx.pinned, status)
+    append_router_event(ctx.run_id, "block", status, summary)
 
 def _fallback_name(name):
     """Route harness for a packet token, or None when that name is not routed."""
@@ -1327,7 +1465,9 @@ def find_runs(runs, path):
             if path in l or os.path.basename(path) in l: return l.strip()
     return None
 
-def dry_run(packet, ledger, runs, capmap, caps, udir=None):
+def dry_run(packet, ledger, runs, capmap, caps, udir=None, emit=True):
+    if os.path.exists(KILL):
+        emit_kill_peek(packet)  # Run and sha only; check_kill still exits 3
     check_kill()
     sha = sha256f(packet); name = os.path.basename(packet)
     with open(packet) as f: text = f.read()
@@ -1340,6 +1480,8 @@ def dry_run(packet, ledger, runs, capmap, caps, udir=None):
                "packet": packet, "packet_sha": sha, "job": job, "go_line": gl,
                "status": "WOULD DISPATCH (dry-run, nothing sent)" if ok else "HOLD"}
     out, hits = redact({"handoff": handoff, "route": r, "runs_row_found": bool(rrow)})
+    if emit:
+        _emit_dry_result(text, out, ok)
     return ok, out, hits
 
 def main():
