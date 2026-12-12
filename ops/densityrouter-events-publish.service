@@ -1,0 +1,10 @@
+[Unit]
+Description=Publish closed densityrouter event days
+
+[Service]
+Type=oneshot
+WorkingDirectory=/var/home/densify/agentic/projects/densityrouter-f1
+Environment=DENSITYROUTER_CONFIG=/var/home/densify/agentic/projects/densityrouter-f1/densityrouter.config.example
+Environment=DENSITYROUTER_EVENTS_SOURCE=/var/home/densify/agentic/projects/densityrouter-ws0/state/events
+Environment=DENSITYROUTER_EVENTS_REPO=/var/home/densify/agentic/projects/densityrouter-f1
+ExecStart=/usr/bin/python3 /var/home/densify/agentic/projects/densityrouter-f1/ops/publish_events.py

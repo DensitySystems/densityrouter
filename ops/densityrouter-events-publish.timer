@@ -1,0 +1,9 @@
+[Unit]
+Description=Nightly densityrouter closed event publish
+
+[Timer]
+OnCalendar=*-*-* 00:20:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
