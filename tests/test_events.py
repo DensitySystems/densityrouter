@@ -1,7 +1,8 @@
 """Event chain. Temp DISPATCH_STATE only. No network.
 Run: python3 -m unittest tests.test_events
 """
-import hashlib, json, os, shutil, subprocess, sys, tempfile, unittest
+import gzip, hashlib, json, os, shutil, subprocess, sys, tempfile, unittest
+from datetime import datetime, timedelta, timezone
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -402,6 +403,277 @@ class EventChain(unittest.TestCase):
         self.assertTrue(E.verify_chain())
         self.assertEqual(self._run("verify", "--day", day).returncode, 0)
         self.assertEqual(self._run("verify").returncode, 0)
+
+    def _events(self):
+        return os.path.join(self.tmp, "events")
+
+    def _hot(self):
+        directory = self._events()
+        if not os.path.isdir(directory):
+            return []
+        return sorted(name for name in os.listdir(directory) if name.endswith(".jsonl"))
+
+    def _event_blob(self, day, prev, summary, kind="note", token="abcd1234"):
+        row = {
+            "v": 1,
+            "id": day.replace("-", "") + "T120000000000Z-" + token,
+            "at": day + "T12:00:00.000000Z",
+            "run_id": "run-old",
+            "task": "",
+            "parent_id": "",
+            "actor": "",
+            "kind": kind,
+            "status": "",
+            "harness": "",
+            "effort": "",
+            "packet_sha12": "",
+            "repo": "",
+            "commit": "",
+            "summary": summary,
+            "tokens": None,
+            "cost": None,
+            "prev": prev,
+        }
+        row["hash"] = E.event_hash(row)
+        line = json.dumps({key: row[key] for key in ORDER}, ensure_ascii=False, separators=(",", ":")) + "\n"
+        return row, line.encode("utf-8")
+
+    def _put_day(self, day, prev, summary, kind="note", token="abcd1234"):
+        row, blob = self._event_blob(day, prev, summary, kind=kind, token=token)
+        directory = self._events()
+        os.makedirs(directory, exist_ok=True)
+        path = os.path.join(directory, day + ".jsonl")
+        with open(path, "ab") as handle:
+            handle.write(blob)
+        os.chmod(path, 0o600)
+        return row, blob
+
+    def _gunzip(self, path):
+        with gzip.open(path, "rb") as handle:
+            return handle.read()
+
+    def _gz_mtime(self, path):
+        with open(path, "rb") as handle:
+            header = handle.read(8)
+        return int.from_bytes(header[4:8], "little")
+
+    def _seed_gz(self, month, payload):
+        directory = os.path.join(self._events(), "archive")
+        os.makedirs(directory, exist_ok=True)
+        path = os.path.join(directory, month + ".jsonl.gz")
+        with open(path, "wb") as handle:
+            handle.write(gzip.compress(payload, mtime=0))
+        os.chmod(path, 0o600)
+        return path
+
+    def _file_stamp(self, path):
+        st = os.stat(path)
+        with open(path, "rb") as handle:
+            return handle.read(), st.st_mtime_ns
+
+    def test_compact_moves_old_months_and_keeps_today(self):
+        first, first_bytes = self._put_day("2020-01-31", GENESIS, "café", kind="start")
+        second, second_bytes = self._put_day(
+            "2020-01-31", first["hash"], "still january", kind="note", token="bbbb2222",
+        )
+        jan_bytes = first_bytes + second_bytes
+        feb, feb_bytes = self._put_day("2020-02-01", second["hash"], "february", kind="commit")
+        directory = self._events()
+        with open(os.path.join(directory, "keep.txt"), "w", encoding="utf-8") as handle:
+            handle.write("leave me\n")
+        today = E.append_event("run-today", "done", summary="today")
+        today_name = today["at"][:10] + ".jsonl"
+        self.assertEqual(today["prev"], feb["hash"])
+        self.assertNotIn(today_name, ("2020-01-31.jsonl", "2020-02-01.jsonl"))
+        with open(os.path.join(directory, today_name), "rb") as handle:
+            today_before = handle.read()
+        result = self._run("compact", "--keep-days", "30")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(self._hot(), [today_name])
+        self.assertFalse(os.path.exists(os.path.join(directory, "2020-01-31.jsonl")))
+        self.assertFalse(os.path.exists(os.path.join(directory, "2020-02-01.jsonl")))
+        jan_gz = os.path.join(directory, "archive", "2020-01.jsonl.gz")
+        feb_gz = os.path.join(directory, "archive", "2020-02.jsonl.gz")
+        self.assertEqual(self._gunzip(jan_gz), jan_bytes)
+        self.assertEqual(self._gunzip(feb_gz), feb_bytes)
+        self.assertIn("café".encode("utf-8"), self._gunzip(jan_gz))
+        self.assertNotIn("\\u00e9".encode("utf-8"), self._gunzip(jan_gz))
+        self.assertEqual(self._gz_mtime(jan_gz), 0)
+        self.assertEqual(self._gz_mtime(feb_gz), 0)
+        self.assertEqual(os.stat(jan_gz).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(feb_gz).st_mode & 0o777, 0o600)
+        with open(os.path.join(directory, today_name), "rb") as handle:
+            self.assertEqual(handle.read(), today_before)
+        with open(os.path.join(directory, "keep.txt"), encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "leave me\n")
+        self.assertTrue(os.path.isfile(os.path.join(directory, ".lock")))
+        self.assertTrue(E.verify_chain())
+        self.assertTrue(E.verify_chain(today["at"][:10]))
+        self.assertTrue(E.verify_chain("2020-01-31"))
+        self.assertTrue(E.verify_chain("2020-02-01"))
+        for day in (today["at"][:10], "2020-01-31", "2020-02-01"):
+            checked = self._run("verify", "--day", day)
+            self.assertEqual(checked.returncode, 0, checked.stderr)
+            self.assertEqual(checked.stdout, "")
+            self.assertEqual(checked.stderr, "")
+        whole = self._run("verify")
+        self.assertEqual(whole.returncode, 0, whole.stderr)
+        with open(os.path.join(directory, today_name), encoding="utf-8") as handle:
+            first_hot = json.loads(handle.readline())
+        self.assertEqual(first_hot["prev"], feb["hash"])
+        self.assertEqual(list(first_hot), list(ORDER))
+        added = E.append_event("run-today", "note", summary="linked")
+        self.assertEqual(added["prev"], today["hash"])
+        self.assertNotEqual(added["prev"], GENESIS)
+        self.assertTrue(E.verify_chain())
+        self.assertEqual(self._run("verify").returncode, 0)
+        self.assertEqual(self._run("verify", "--day", today["at"][:10]).returncode, 0)
+        stamped = {}
+        for folder, _dirs, names in os.walk(directory):
+            for name in names:
+                path = os.path.join(folder, name)
+                stamped[path] = self._file_stamp(path)
+        hot_before = self._hot()
+        again = self._run("compact", "--keep-days", "30")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(again.stdout, "")
+        self.assertEqual(self._hot(), hot_before)
+        for path, (data, mtime) in stamped.items():
+            again_data, again_mtime = self._file_stamp(path)
+            self.assertEqual(again_data, data, path)
+            self.assertEqual(again_mtime, mtime, path)
+
+    def test_keep_window_leaves_the_boundary_day_hot(self):
+        today = datetime.now(timezone.utc).date()
+        edge = (today - timedelta(days=30)).isoformat()
+        older = (today - timedelta(days=31)).isoformat()
+        older_row, older_bytes = self._put_day(older, GENESIS, "older", kind="start")
+        _edge, _edge_bytes = self._put_day(edge, older_row["hash"], "edge", kind="note")
+        result = self._run("compact")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(edge + ".jsonl", self._hot())
+        self.assertNotIn(older + ".jsonl", self._hot())
+        archived = os.path.join(self._events(), "archive", older[:7] + ".jsonl.gz")
+        self.assertEqual(self._gunzip(archived), older_bytes)
+        if edge[:7] != older[:7]:
+            self.assertFalse(os.path.exists(os.path.join(self._events(), "archive", edge[:7] + ".jsonl.gz")))
+        self.assertTrue(E.verify_chain())
+        self.assertTrue(E.verify_chain(edge))
+        self.assertTrue(E.verify_chain(older))
+        self.assertEqual(self._run("verify", "--day", older).returncode, 0)
+
+    def test_keep_days_zero_keeps_today_only(self):
+        today = datetime.now(timezone.utc).date()
+        yesterday = (today - timedelta(days=1)).isoformat()
+        row, raw = self._put_day(yesterday, GENESIS, "yesterday", kind="start")
+        live = E.append_event("run-1", "note", summary="today")
+        self.assertEqual(live["at"][:10], today.isoformat())
+        self.assertEqual(live["prev"], row["hash"])
+        result = self._run("compact", "--keep-days", "0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self._hot(), [today.isoformat() + ".jsonl"])
+        path = os.path.join(self._events(), "archive", yesterday[:7] + ".jsonl.gz")
+        self.assertEqual(self._gunzip(path), raw)
+        self.assertEqual(self._gz_mtime(path), 0)
+        self.assertTrue(E.verify_chain())
+        self.assertEqual(self._run("verify", "--day", yesterday).returncode, 0)
+        self.assertEqual(self._run("verify", "--day", today.isoformat()).returncode, 0)
+
+    def test_negative_keep_days_and_missing_dir(self):
+        missing = self._run("compact")
+        self.assertEqual(missing.returncode, 0)
+        self.assertEqual(missing.stdout, "")
+        self.assertEqual(missing.stderr, "")
+        self.assertFalse(os.path.exists(self._events()))
+        _row, raw = self._put_day("2020-01-31", GENESIS, "jan", kind="start")
+        refused = self._run("compact", "--keep-days", "-1")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertEqual(refused.stdout, "")
+        self.assertEqual(refused.stderr.splitlines(), ["compact: bad keep-days"])
+        self.assertEqual(self._hot(), ["2020-01-31.jsonl"])
+        self.assertFalse(os.path.isdir(os.path.join(self._events(), "archive")))
+        with open(os.path.join(self._events(), "2020-01-31.jsonl"), "rb") as handle:
+            self.assertEqual(handle.read(), raw)
+
+    def test_compact_refuses_a_mismatched_at_date(self):
+        jan, jan_bytes = self._put_day("2020-01-31", GENESIS, "jan", kind="start")
+        self._put_day("2020-03-01", jan["hash"], "wrong", kind="note", token="cccc3333")
+        os.rename(
+            os.path.join(self._events(), "2020-03-01.jsonl"),
+            os.path.join(self._events(), "2020-02-01.jsonl"),
+        )
+        self._put_day("2020-02-02", jan["hash"], "later", kind="done", token="dddd4444")
+        result = self._run("compact", "--keep-days", "30")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stderr.splitlines(), ["compact: refused"])
+        self.assertEqual(self._hot(), ["2020-02-01.jsonl", "2020-02-02.jsonl"])
+        jan_gz = os.path.join(self._events(), "archive", "2020-01.jsonl.gz")
+        self.assertEqual(self._gunzip(jan_gz), jan_bytes)
+        self.assertFalse(os.path.exists(os.path.join(self._events(), "archive", "2020-02.jsonl.gz")))
+        self.assertFalse(os.path.exists(os.path.join(self._events(), "archive", "2020-03.jsonl.gz")))
+
+    def test_later_days_of_a_month_rebuild_without_duplicating(self):
+        first, first_bytes = self._put_day("2020-01-10", GENESIS, "tenth", kind="start")
+        second, second_bytes = self._put_day("2020-01-20", first["hash"], "twentieth", kind="note")
+        today = E.append_event("run-today", "done", summary="still hot")
+        self.assertEqual(today["prev"], second["hash"])
+        seeded = self._seed_gz("2020-01", first_bytes)
+        _before, mtime = self._file_stamp(seeded)
+        result = self._run("compact", "--keep-days", "30")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self._hot(), [today["at"][:10] + ".jsonl"])
+        self.assertEqual(self._gunzip(seeded), first_bytes + second_bytes)
+        self.assertEqual(self._gz_mtime(seeded), 0)
+        self.assertNotEqual(self._file_stamp(seeded)[1], mtime)
+        self.assertTrue(E.verify_chain())
+        self.assertTrue(E.verify_chain("2020-01-10"))
+        self.assertTrue(E.verify_chain("2020-01-20"))
+        self.assertEqual(self._run("verify", "--day", "2020-01-20").returncode, 0)
+        stamped = self._file_stamp(seeded)
+        again = self._run("compact", "--keep-days", "30")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(self._file_stamp(seeded), stamped)
+        self.assertEqual(self._hot(), [today["at"][:10] + ".jsonl"])
+
+    def test_identical_archived_day_is_dropped_without_a_rewrite(self):
+        row, raw = self._put_day("2020-01-15", GENESIS, "same", kind="start")
+        today = E.append_event("run-today", "note", summary="hot")
+        self.assertEqual(today["prev"], row["hash"])
+        seeded = self._seed_gz("2020-01", raw)
+        before = self._file_stamp(seeded)
+        result = self._run("compact", "--keep-days", "30")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self._file_stamp(seeded), before)
+        self.assertEqual(self._gz_mtime(seeded), 0)
+        self.assertEqual(self._hot(), [today["at"][:10] + ".jsonl"])
+        self.assertTrue(E.verify_chain())
+        self.assertTrue(E.verify_chain("2020-01-15"))
+        self.assertEqual(self._run("verify", "--day", today["at"][:10]).returncode, 0)
+        added = E.append_event("run-today", "done", summary="after")
+        self.assertEqual(added["prev"], today["hash"])
+        self.assertTrue(E.verify_chain())
+
+    def test_conflicting_archived_bytes_stay_hot(self):
+        real, real_bytes = self._put_day("2020-01-31", GENESIS, "real", kind="start")
+        _other, other_bytes = self._event_blob(
+            "2020-01-31", GENESIS, "other", kind="start", token="ffff0000",
+        )
+        self.assertNotEqual(other_bytes, real_bytes)
+        self._put_day("2020-02-01", real["hash"], "next", kind="commit", token="eeee5555")
+        seeded = self._seed_gz("2020-01", other_bytes)
+        before = self._file_stamp(seeded)
+        result = self._run("compact", "--keep-days", "30")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stderr.splitlines(), ["compact: refused"])
+        self.assertEqual(self._file_stamp(seeded), before)
+        self.assertEqual(self._hot(), ["2020-01-31.jsonl", "2020-02-01.jsonl"])
+        with open(os.path.join(self._events(), "2020-01-31.jsonl"), "rb") as handle:
+            self.assertEqual(handle.read(), real_bytes)
+        self.assertFalse(os.path.exists(os.path.join(self._events(), "archive", "2020-02.jsonl.gz")))
 
 
 if __name__ == "__main__":
