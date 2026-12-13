@@ -284,6 +284,65 @@ class PanelTests(unittest.TestCase):
         self.assertTrue(state["config_error"])
         self.assertIsNone(state["active"])
 
+    def test_events_are_today_only_and_read_only(self):
+        import events as E
+        code, body = self._json("GET", "/api/events")
+        self.assertEqual(code, 200)
+        self.assertEqual(body, {"events": []})
+
+        directory = os.path.join(self.tmp, "events")
+        os.makedirs(directory)
+        code, body = self._json("GET", "/api/events")
+        self.assertEqual(code, 200)
+        self.assertEqual(body, {"events": []})
+
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        yesterday = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
+        with open(os.path.join(directory, today + ".jsonl"), "w", encoding="utf-8"):
+            pass
+        code, body = self._json("GET", "/api/events")
+        self.assertEqual(code, 200)
+        self.assertEqual(body, {"events": []})
+
+        E.append_event("run-today", "done", actor="ada", status="ok", summary="shipped the leaf")
+        E.append_event(
+            "run-secret",
+            "note",
+            actor="cy",
+            status="open",
+            summary="see bearer abcdefghij123456",
+        )
+        with open(os.path.join(directory, today + ".jsonl"), "a", encoding="utf-8") as handle:
+            handle.write(json.dumps({
+                "run_id": "run-old",
+                "kind": "note",
+                "actor": "bea",
+                "status": "open",
+                "summary": "not today",
+                "at": yesterday + "T12:00:00.000000Z",
+            }) + "\n")
+        with open(os.path.join(directory, today + ".jsonl"), encoding="utf-8") as handle:
+            before = handle.read()
+        code, body = self._json("GET", "/api/events")
+        self.assertEqual(code, 200)
+        self.assertEqual([row["run_id"] for row in body["events"]], ["run-today", "run-secret"])
+        self.assertEqual(set(body["events"][0]), {"run_id", "kind", "actor", "status", "summary", "at"})
+        self.assertEqual(body["events"][0]["kind"], "done")
+        self.assertEqual(body["events"][0]["actor"], "ada")
+        self.assertEqual(body["events"][0]["status"], "ok")
+        self.assertEqual(body["events"][0]["summary"], "shipped the leaf")
+        self.assertTrue(body["events"][0]["at"].startswith(today))
+        self.assertNotIn("abcdefghij123456", body["events"][1]["summary"])
+        self.assertIn("[REDACTED]", body["events"][1]["summary"])
+        self.assertNotIn("run-old", json.dumps(body))
+        code, denied = self._json("POST", "/api/events", {"run_id": "nope"})
+        self.assertEqual(code, 404)
+        self.assertNotIn("events", denied)
+        code, body = self._json("GET", "/api/events")
+        self.assertEqual([row["run_id"] for row in body["events"]], ["run-today", "run-secret"])
+        with open(os.path.join(directory, today + ".jsonl"), encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), before)
+
 
 if __name__ == "__main__":
     unittest.main()

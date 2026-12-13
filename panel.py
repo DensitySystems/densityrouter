@@ -9,11 +9,13 @@ Harnesses edits route, account, and timeout, and can add a bot copied from grok,
 The metering ledger records who used the system and each usage log. The score does not read it.
 """
 import json, os, re, sys
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import drconfig as C
+import events as E
 
 PAGE = os.path.join(HERE, "panel.html")
 FONT_DIR = os.path.join(HERE, "fonts")
@@ -100,6 +102,12 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, ValueError, C.ConfigMissing):
                 self._json(500, {"error": "meter ledger unavailable"})
             return
+        if path == "/api/events":
+            try:
+                self._json(200, {"events": today_events()})
+            except (OSError, ValueError) as exc:
+                self._json(500, {"error": str(exc)})
+            return
         self._json(404, {"error": "not found"})
 
     def _meter_user(self):
@@ -172,6 +180,49 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": str(exc)})
         except OSError as exc:
             self._json(500, {"error": str(exc)})
+
+
+def _text(value):
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    return str(value)
+
+
+def today_events():
+    """Today's UTC ledger rows from DISPATCH_STATE. Summaries are already redacted."""
+    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    directory = E.events_dir()
+    if not os.path.isdir(directory):
+        return []
+    path = os.path.join(directory, day + ".jsonl")
+    if not os.path.isfile(path):
+        return []
+    rows = []
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            text = line.strip()
+            if not text:
+                continue
+            try:
+                item = json.loads(text)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(item, dict):
+                continue
+            at = _text(item.get("at"))
+            if not at.startswith(day):
+                continue
+            rows.append({
+                "run_id": _text(item.get("run_id")),
+                "kind": _text(item.get("kind")),
+                "actor": _text(item.get("actor")),
+                "status": _text(item.get("status")),
+                "summary": E.clean_summary(item.get("summary")),
+                "at": at,
+            })
+    return rows
 
 
 def main():
