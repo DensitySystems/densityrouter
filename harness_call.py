@@ -77,21 +77,22 @@ def agent_guard(which=None):
     real = os.path.realpath(w)
     ok = "/.grok/" in real and os.path.basename(real).startswith(GROK_AGENT_MARK)
     return {"ok": ok, "agent": w, "resolves": real, **({} if ok else {"issue": "agent does not resolve to Grok Build"})}
-# agy --effort accepts only these words. grok --effort takes any non-empty word. cursor has no flag.
+# agy --effort accepts only these words. grok --effort takes any non-empty word. cursor and claude-code have no flag.
 _AGY_EFFORT = ("low", "medium", "high", "xhigh", "max")
+_GROK_EFFORT = ("grok-build", "grokbot")
 def _effort_pair(harness, effort):
     """('--effort', word) or () . Never --mode, --force, --yolo, or -f."""
     if not isinstance(effort, str) or effort == "": return ()
-    if harness == "grok-build": return ("--effort", effort)
+    if harness in _GROK_EFFORT: return ("--effort", effort)
     if harness == "agy-gemini" and effort in _AGY_EFFORT: return ("--effort", effort)
     return ()
 def build_argv(harness, packet_text, effort=None):
     """Pure: copy the invoke template and put packet_text in every prompt slot. None if no template.
 
     effort is optional. Omitted, None, or '' leaves the list unchanged. A non-empty word is
-    '--effort' and that word immediately before -p for grok-build, and for agy-gemini only
-    when the word is low, medium, high, xhigh, or max. -p consumes the next token, so the
-    pair is never between -p and the packet. cursor never gets it.
+    '--effort' and that word immediately before -p for grok-build and grokbot, and for
+    agy-gemini only when the word is low, medium, high, xhigh, or max. -p consumes the next
+    token, so the pair is never between -p and the packet. cursor and claude-code never get it.
     """
     tmpl = INVOKE.get(harness)
     if tmpl is None: return None

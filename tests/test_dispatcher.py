@@ -42,15 +42,21 @@ class T(unittest.TestCase):
     # M3
     def test_m3_score_beats_fallback(self):
         r = D.route("research the topic", CAP, CAPS); top = r["ranked"][0]["harness"]
-        print("\n  M3 research top:", top, r["decided_by"]); self.assertEqual(top, "agy-gemini")  # fallback would say grok-build
+        print("\n  M3 research top:", top, r["decided_by"]); self.assertEqual(top, "grokbot")  # ability score, not the file-order fallback
+        metered = [row["harness"] for row in r["ranked"] if row["harness"] in ("grok-build", "cursor", "agy-gemini")]
+        self.assertEqual(metered, ["agy-gemini", "grok-build", "cursor"])
     def test_m3_hard_rule_beats_score(self):
         caps = json.loads(json.dumps(CAPS)); caps["cursor"].update(enabled=True, daily_cap=10)
-        r = D.route("repo-wide refactor", CAP, caps); self.assertEqual(r["ranked"][0]["harness"], "cursor")
-        r = D.route("repo-wide refactor", CAP, CAPS); self.assertEqual(r["ranked"][0]["harness"], "cursor")
+        r = D.route("repo-wide refactor", CAP, caps); self.assertEqual(r["ranked"][0]["harness"], "claude-code")
+        metered = [row["harness"] for row in r["ranked"] if row["harness"] in ("grok-build", "cursor", "agy-gemini")]
+        self.assertEqual(metered[0], "cursor")
+        r = D.route("repo-wide refactor", CAP, CAPS); self.assertEqual(r["ranked"][0]["harness"], "claude-code")
         r = D.route("research on nd-07 (203.0.113.11)", CAP, CAPS)  # N1: concrete LAN target, not bare words; self.assertEqual([x["harness"] for x in r["ranked"]], ["grok-build"])
     def test_m3_tie_uses_fallback(self):
         cm = {h: {"code_edit": 0.5} for h in D.FALLBACK}; r = D.route("code", cm, CAPS)
-        print("\n  M3 tie:", r["ranked"][0]["harness"], r["decided_by"]); self.assertEqual(r["ranked"][0]["harness"], "grok-build"); self.assertIn("fallback", r["decided_by"])
+        print("\n  M3 tie:", r["ranked"][0]["harness"], r["decided_by"]); self.assertEqual(r["ranked"][0]["harness"], "claude-code"); self.assertIn("fallback", r["decided_by"])
+        metered = [row["harness"] for row in r["ranked"] if row["harness"] in ("grok-build", "cursor", "agy-gemini")]
+        self.assertEqual(metered[0], "grok-build")
     def test_m3_unknown_uses_fallback(self):
         cm = {h: {} for h in D.FALLBACK}; r = D.route("code", cm, CAPS); self.assertIn("unknown", r["decided_by"])
     def test_cap_over_hold(self):

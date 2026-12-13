@@ -10,7 +10,7 @@ HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE);
 import dispatcher as D
 import harness_call as HC
 
-CAPS_SHA_PREFIX = "02a81b2eb0a8"
+CAPS_SHA_PREFIX = "0ea30f5ac048"
 POOLS = ("grok-build", "cursor", "agy-gemini")
 CODE = "Objective: fix the code.\n"
 TWO = "Objective: fix a.py and b.py.\n"
@@ -211,13 +211,17 @@ class EffortSelectTests(unittest.TestCase):
     def test_no_facts_add_no_keys(self):
         udir = self._snaps({h: 80 for h in POOLS})
         result = self._same_score(udir, CODE, "Objective: fix the script.\n")
-        self.assertEqual(result["ranked"][0]["harness"], "grok-build")
+        self.assertEqual(result["ranked"][0]["harness"], "claude-code")
         self.assertEqual(result["task_type"], "code_edit")
+        metered = [row["harness"] for row in result["ranked"] if row["harness"] in ("grok-build", "cursor", "agy-gemini")]
+        self.assertEqual(metered[0], "grok-build")
         for item in result["explanations"]:
             self._assert_bare(item)
         refactor = self._route(udir, REFACTOR)
         self.assertEqual(refactor["task_type"], "refactor")
-        self.assertEqual(refactor["ranked"][0]["harness"], "cursor")
+        self.assertEqual(refactor["ranked"][0]["harness"], "claude-code")
+        ref_metered = [row["harness"] for row in refactor["ranked"] if row["harness"] in ("grok-build", "cursor", "agy-gemini")]
+        self.assertEqual(ref_metered[0], "cursor")
         for item in refactor["explanations"]:
             self._assert_bare(item)
 
@@ -297,7 +301,8 @@ class EffortSelectTests(unittest.TestCase):
         self.assertTrue(D.waste_active("cursor", udir, self.now_ts))
         result = self._same_score(udir, TWO, CODE)
         order = [r["harness"] for r in result["ranked"]]
-        self.assertEqual(order, ["grok-build", "agy-gemini", "cursor"])
+        self.assertEqual(order, ["grok-build", "claude-code", "grokbot", "agy-gemini", "cursor"])
+        self.assertEqual([h for h in order if h in ("grok-build", "cursor", "agy-gemini")], ["grok-build", "agy-gemini", "cursor"])
         cursor = self._row(result, "cursor")
         self.assertEqual(cursor["zone"], "red")
         self.assertNotIn("ceiling", cursor)

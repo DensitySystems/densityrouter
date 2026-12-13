@@ -10,9 +10,9 @@ HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE);
 import dispatcher as D
 import harness_call as HC
 
-CAPS_SHA_PREFIX = "02a81b2eb0a8"
+CAPS_SHA_PREFIX = "0ea30f5ac048"
 TEXT = "fix the code"
-POOLS = ("grok-build", "cursor", "agy-gemini")
+POOLS = ("grok-build", "cursor", "agy-gemini", "claude-code", "grokbot")
 SCORE_KEYS = ("A", "U", "usage", "H", "score")
 
 
@@ -70,7 +70,7 @@ class RouteExplanationTests(unittest.TestCase):
         return D.route(text or TEXT, self.cap, self.caps, udir=udir, now=self.now_ts, **kw)
 
     def _by(self, result):
-        self.assertEqual(len(result["explanations"]), 3)
+        self.assertEqual(len(result["explanations"]), len(D.FALLBACK))
         return {item["harness"]: item for item in result["explanations"]}
 
     def test_each_harness_is_present(self):
@@ -81,9 +81,13 @@ class RouteExplanationTests(unittest.TestCase):
     def test_pool_is_named_on_each(self):
         udir = self._snaps({"grok-build": 80, "cursor": 50, "agy-gemini": 30})
         found = self._by(self._route(udir))
-        for h, item in found.items():
+        known = {"grok-build": 80, "cursor": 50, "agy-gemini": 30}
+        for h, pct in known.items():
+            item = found[h]
             self.assertEqual(item["pool"], C_pool(h))
-            self.assertEqual(item["remaining_pct"], {"grok-build": 80, "cursor": 50, "agy-gemini": 30}[h])
+            self.assertEqual(item["remaining_pct"], pct)
+        for h in ("claude-code", "grokbot"):
+            self.assertIn(h, found)
         self.assertNotEqual(found["grok-build"]["remaining_pct"], found["cursor"]["remaining_pct"])
         self.assertNotIn("cursor", json.dumps({k: v for k, v in found["grok-build"].items() if k != "harness"}))
 

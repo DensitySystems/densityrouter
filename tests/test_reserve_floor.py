@@ -10,7 +10,7 @@ HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE);
 import dispatcher as D
 import harness_call as HC
 
-CAPS_SHA_PREFIX = "02a81b2eb0a8"
+CAPS_SHA_PREFIX = "0ea30f5ac048"
 TEXT = "fix the code"
 POOLS = ("grok-build", "cursor", "agy-gemini")
 F = 0.25  # injected. Not the product default, and not 0.4 or 0.1.
@@ -98,12 +98,16 @@ class ReserveFloorTests(unittest.TestCase):
     def test_above_floor_stays_ranked(self):
         udir = self._snaps({h: 80 for h in POOLS})
         result = self._route(udir)
-        self.assertEqual(sorted(self._ranked(result)), sorted(POOLS))
+        self.assertEqual(sorted(self._ranked(result)), sorted(D.FALLBACK))
         self.assertFalse(result["skipped"])
         for row in result["ranked"]:
             U, _state = D.usage_for(row["harness"], udir, self.now_ts)
             self.assertEqual(row["U"], round(U, 3))
-            self.assertEqual(row["score"], round((row["A"] ** 0.6) * (U ** 0.4) * row["H"], 4))
+            if D.C.harness(row["harness"]).get("score") == "ability":
+                expect = round((row["A"] ** 0.6) * row["H"], 4)
+            else:
+                expect = round((row["A"] ** 0.6) * (U ** 0.4) * row["H"], 4)
+            self.assertEqual(row["score"], expect)
 
     def test_past_floor_skips_only_that_pool(self):
         udir = self._snaps({"grok-build": 80, "cursor": 10, "agy-gemini": 80})
@@ -124,11 +128,13 @@ class ReserveFloorTests(unittest.TestCase):
         self._ledger("cursor", {"included": {"remaining_pct": 22}, "auto": {"remaining_pct": 90}, "api": {"remaining_pct": 90}})
         bare = self._route(udir, floor=ABSENT)
         cursor = next(r for r in bare["ranked"] if r["harness"] == "cursor")
-        self.assertEqual(bare["ranked"][0]["harness"], "cursor")
+        metered = [r["harness"] for r in bare["ranked"] if r["harness"] in ("grok-build", "cursor", "agy-gemini")]
+        self.assertEqual(metered[0], "cursor")
         held = self._route(udir)
         self.assertNotIn("cursor", self._ranked(held))
         self.assertIn("reserve", self._why(held, "cursor"))
-        self.assertGreater(cursor["score"], held["ranked"][0]["score"])
+        grok = next(r for r in bare["ranked"] if r["harness"] == "grok-build")
+        self.assertGreater(cursor["score"], grok["score"])
 
     def test_tightest_window_agy(self):
         udir = self._snaps({h: 80 for h in POOLS})
@@ -139,7 +145,7 @@ class ReserveFloorTests(unittest.TestCase):
         result = self._route(udir)
         self.assertNotIn("agy-gemini", self._ranked(result))
         self.assertIn("agy-gemini", self._why(result, "agy-gemini"))
-        self.assertEqual(sorted(self._ranked(result)), ["cursor", "grok-build"])
+        self.assertEqual(sorted(self._ranked(result)), ["claude-code", "cursor", "grok-build", "grokbot"])
         self.assertAlmostEqual(D.pool_remaining_fraction("agy-gemini", udir), 0.10)
 
     def test_grok_weekly_is_its_only_meter(self):
@@ -168,7 +174,7 @@ class ReserveFloorTests(unittest.TestCase):
 
     def test_unknown_is_not_full_or_empty(self):
         result = self._route(None)
-        self.assertEqual(sorted(self._ranked(result)), sorted(POOLS))
+        self.assertEqual(sorted(self._ranked(result)), sorted(D.FALLBACK))
         self.assertFalse(any("reserve" in why for _h, why in result["skipped"]))
         for row in result["ranked"]:
             self.assertTrue(row["usage"].startswith("unknown"))
@@ -184,7 +190,7 @@ class ReserveFloorTests(unittest.TestCase):
         udir = os.path.join(self.tmp, "gap")
         os.makedirs(udir)
         result = self._route(udir)
-        self.assertEqual(sorted(self._ranked(result)), sorted(POOLS))
+        self.assertEqual(sorted(self._ranked(result)), sorted(D.FALLBACK))
         self.assertFalse(any(why.startswith("reserve") for _h, why in result["skipped"]))
         for row in result["ranked"]:
             self.assertEqual(row["usage"], "config-gap")

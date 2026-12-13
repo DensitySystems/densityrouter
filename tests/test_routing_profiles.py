@@ -132,7 +132,7 @@ class RoutingProfileTests(unittest.TestCase):
         why = [w for h, w in result["skipped"] if h == "cursor"]
         self.assertEqual(len(why), 1)
         self.assertIn("unknown", why[0])
-        exact = self._snaps({h: 10 for h in POOLS})
+        exact = self._snaps({h: 10 for h in D.FALLBACK})
         held = self._route(exact, "nourhelmi")
         self.assertFalse(self._ranked(held))
 

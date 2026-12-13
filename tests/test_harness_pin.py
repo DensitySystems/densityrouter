@@ -182,6 +182,6 @@ class HarnessPin(unittest.TestCase):
     def test_caps_json_unchanged_phase_1c(self):
         with open(os.path.join(ROOT, "caps.json"), "rb") as f:
             digest = hashlib.sha256(f.read()).hexdigest()
-        self.assertTrue(digest.startswith("02a81b2eb0a8"))
+        self.assertTrue(digest.startswith("0ea30f5ac048"))
 
 if __name__ == "__main__": unittest.main(verbosity=2)

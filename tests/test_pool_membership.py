@@ -9,8 +9,8 @@ import os as _os; _os.environ.setdefault("DENSITYROUTER_CONFIG", _os.path.join(_
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); sys.path.insert(0, ROOT)
 import dispatcher as D, harness_call as HC
 
-CAPS_SHA_PREFIX = "02a81b2eb0a8"
-THREE = ["grok-build", "cursor", "agy-gemini"]
+CAPS_SHA_PREFIX = "0ea30f5ac048"
+ROUTED = ["grok-build", "cursor", "agy-gemini", "claude-code", "grokbot"]
 CODE = "Objective: fix the script.\nPlacement: box\n"
 REFACTOR = "Objective: repo-wide refactor of the modules.\nPlacement: box\n"
 LAN = "Objective: fix the script.\nPlacement: LAN\n"
@@ -19,8 +19,9 @@ LAN = "Objective: fix the script.\nPlacement: LAN\n"
 class PoolMembership(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        self._env = {k: os.environ.get(k) for k in ("DISPATCH_STATE", "DISPATCH_KILL")}
+        self._env = {k: os.environ.get(k) for k in ("DISPATCH_STATE", "DISPATCH_KILL", "USAGE_LEDGER")}
         os.environ["DISPATCH_STATE"] = self.tmp
+        os.environ["USAGE_LEDGER"] = os.path.join(self.tmp, "usage-ledger.jsonl")
         self._kill = D.KILL
         D.KILL = os.path.join(self.tmp, "KILL")
         os.environ["DISPATCH_KILL"] = D.KILL
@@ -108,7 +109,7 @@ class PoolMembership(unittest.TestCase):
         }
         r = D.route(CODE, self.capmap, caps)
         ranked = [row["harness"] for row in r["ranked"]]
-        self.assertEqual(sorted(ranked), sorted(THREE))
+        self.assertEqual(sorted(ranked), sorted(ROUTED))
         self.assertNotIn("async-fake", ranked)
         self.assertEqual(r["skipped"], [])
         self.assertNotIn("cursor", [h for h, _why in r["skipped"]])
@@ -166,16 +167,16 @@ class PoolMembership(unittest.TestCase):
     def test_pool_is_exactly_three(self):
         caps = self._temp_caps()
         plain = D.route(CODE, self.capmap, caps)
-        self.assertEqual(sorted(self._names(plain)), sorted(THREE))
-        self.assertEqual(len(self._names(plain)), 3)
-        self.assertEqual(len(set(self._names(plain))), 3)
+        self.assertEqual(sorted(self._names(plain)), sorted(ROUTED))
+        self.assertEqual(len(self._names(plain)), 5)
+        self.assertEqual(len(set(self._names(plain))), 5)
         self.assertEqual(plain["skipped"], [])
         self.assertNotIn("async-fake", self._names(plain))
         lan = D.route(LAN, self.capmap, caps)
-        self.assertEqual(sorted(self._names(lan)), sorted(THREE))
+        self.assertEqual(sorted(self._names(lan)), sorted(ROUTED))
         self.assertEqual([row["harness"] for row in lan["ranked"]], ["grok-build"])
         self.assertNotIn("async-fake", self._names(lan))
-        self.assertEqual(list(D.FALLBACK), THREE)
+        self.assertEqual(list(D.FALLBACK), ROUTED)
         self.assertNotIn("l28", D.ADAPTERS["cursor"]["off"])
         self.assertNotIn("Cursor off", D.__doc__)
         self.assertNotIn("l28", D.__doc__)
@@ -187,7 +188,7 @@ class PoolMembership(unittest.TestCase):
     def test_async_fake_not_a_route_candidate(self):
         self.assertIn("async-fake", D.ROUTE_EXCLUDED)
         self.assertNotIn("async-fake", D.FALLBACK)
-        self.assertEqual(list(D.FALLBACK), THREE)
+        self.assertEqual(list(D.FALLBACK), ROUTED)
         caps = self._temp_caps()
         for text in (CODE, REFACTOR, LAN, "Objective: check a website with the browser.\n"):
             r = D.route(text, self.capmap, caps)
@@ -221,12 +222,14 @@ class PoolMembership(unittest.TestCase):
         self.assertFalse(r["lan"])
         self.assertTrue(r["phase1"])
         self.assertEqual(len({row["U"] for row in r["ranked"]}), 1)
-        self.assertEqual(r["ranked"][0]["harness"], "cursor")
-        self.assertEqual(r["ranked"][1]["harness"], "grok-build")
+        self.assertEqual(r["ranked"][0]["harness"], "claude-code")
+        self.assertEqual(r["ranked"][1]["harness"], "grokbot")
         self.assertEqual(r["decided_by"], "score")
         self.assertGreater(r["ranked"][0]["score"], r["ranked"][1]["score"])
-        self.assertEqual(r["ranked"][0]["A"], self.capmap["cursor"]["refactor"])
-        self.assertEqual(r["ranked"][1]["A"], self.capmap["grok-build"]["refactor"])
+        self.assertEqual(r["ranked"][0]["A"], self.capmap["claude-code"]["refactor"])
+        self.assertEqual(r["ranked"][1]["A"], self.capmap["grokbot"]["refactor"])
+        metered = [row["harness"] for row in r["ranked"] if row["harness"] in ("grok-build", "cursor", "agy-gemini")]
+        self.assertEqual(metered[:2], ["cursor", "grok-build"])
 
     def test_equal_u_code_edit_tie_picks_grok_build(self):
         caps = self._temp_caps()
@@ -234,10 +237,13 @@ class PoolMembership(unittest.TestCase):
         self.assertEqual(r["task_type"], "code_edit")
         self.assertFalse(r["lan"])
         self.assertEqual(len({row["U"] for row in r["ranked"]}), 1)
-        self.assertEqual(r["ranked"][0]["harness"], "grok-build")
-        self.assertEqual(r["ranked"][1]["harness"], "cursor")
+        self.assertEqual(r["ranked"][0]["harness"], "claude-code")
+        self.assertEqual(r["ranked"][1]["harness"], "grokbot")
         self.assertEqual(r["ranked"][0]["score"], r["ranked"][1]["score"])
         self.assertIn("fallback", r["decided_by"])
+        metered = [row for row in r["ranked"] if row["harness"] in ("grok-build", "cursor")]
+        self.assertEqual([row["harness"] for row in metered], ["grok-build", "cursor"])
+        self.assertEqual(metered[0]["score"], metered[1]["score"])
 
     def test_kill_still_exits_3(self):
         kill = os.path.join(self.tmp, "KILL-SWITCH")
@@ -273,7 +279,7 @@ class PoolMembership(unittest.TestCase):
         self.assertEqual(raw, self._caps_raw)
         self.assertTrue(hashlib.sha256(raw).hexdigest().startswith(CAPS_SHA_PREFIX))
         caps = json.loads(raw.decode())
-        for h in THREE:
+        for h in ROUTED:
             self.assertIs(caps[h]["enabled"], True)
             self.assertNotIn("daily_cap", caps[h])
             self.assertNotIn("test_call_cap", caps[h])

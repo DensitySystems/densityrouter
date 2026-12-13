@@ -7,6 +7,7 @@ PRECEDENCE (CA M3), one order, everywhere:
   1. hard rules: KILL file, laws (LAN -> Grok Build), lease
      (no cap gate: a missing, null, or 0 cap is no ceiling; enabled is not a skip)
   2. score = A^0.6 * U^0.4 * H
+     A harness with config score "ability" uses A^0.6 * H and is not multiplied by U.
      When every scored harness is config-gap, score = A^0.6 * H (basis ability-only).
      Ties then go to the lowest recent usage-counter count, then fallback order.
   3. fallback order (Grok Build > Cursor > AGY/Gemini) ONLY as tie-break
@@ -715,7 +716,8 @@ def packet_select(text):
     return effort, harness
 
 def packet_run(text):
-    """First non-blank Run token, or None. Blank does not block a later Run line."""
+    """First non-blank Run token, or None. Blank does not block a later Run line.
+    A live.py command line is not a Run line."""
     for m in _SELECT_RE.finditer(text or ""):
         if m.group("key").lower() != "run":
             continue
@@ -1413,7 +1415,12 @@ def route(text, capmap, caps, udir=None, health=None, job=None, now=None, cooldo
             continue
         A = capmap[h].get(ttype)
         U, ustate = usage_for(h, udir, now)
-        score = None if A is None else (A ** 0.6) * (U ** 0.4) * H
+        if A is None:
+            score = None
+        elif C.harness(h).get("score") == "ability":
+            score = (A ** 0.6) * H
+        else:
+            score = (A ** 0.6) * (U ** 0.4) * H
         row = {"harness": h, "A": A, "U": round(U, 3), "usage": ustate, "H": H, "zone": zone,
                "route_via": capmap[h].get("route_via") or C.harness(h).get("route_via", "Harness"), "host": capmap[h].get("host") or C.harness(h).get("host", "box"),
                "score": None if score is None else round(score, 4), "fb": FALLBACK.index(h)}

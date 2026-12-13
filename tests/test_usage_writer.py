@@ -304,9 +304,10 @@ class UsageWriterTests(unittest.TestCase):
                 UW.write_snapshot(bad, udir=udir)
             self.assertIn(bad, str(snap.exception))
         self.assertEqual(sorted(os.listdir(udir)), before)
-        self.assertEqual(sorted(UW.HARNESSES), ["agy-gemini", "cursor", "grok-build"])
+        self.assertEqual(sorted(UW.HARNESSES), ["agy-gemini", "claude-code", "cursor", "grok-build", "grokbot"])
         self.assertNotIn("local", UW.HARNESSES)
-        self.assertEqual(len(UW.HARNESSES), 3)
+        self.assertNotIn("async-fake", UW.HARNESSES)
+        self.assertEqual(len(UW.HARNESSES), 5)
 
 
 if __name__ == "__main__":

@@ -27,8 +27,9 @@ class Phase7Carryovers(unittest.TestCase):
         self.assertNotEqual(os.environ.get("DISPATCH_LIVE"), "1")
         self._decl = copy.deepcopy(UW.DECLARATIONS)
         self.tmp = tempfile.mkdtemp()
-        self._env = {k: os.environ.get(k) for k in ("DISPATCH_STATE", "DISPATCH_KILL", "DISPATCH_LIVE")}
+        self._env = {k: os.environ.get(k) for k in ("DISPATCH_STATE", "DISPATCH_KILL", "DISPATCH_LIVE", "USAGE_LEDGER")}
         os.environ["DISPATCH_STATE"] = self.tmp
+        os.environ["USAGE_LEDGER"] = os.path.join(self.tmp, "usage-ledger.jsonl")
         os.environ.pop("DISPATCH_LIVE", None)
         self._kill = D.KILL
         D.KILL = os.path.join(self.tmp, "KILL")
@@ -124,7 +125,7 @@ class Phase7Carryovers(unittest.TestCase):
 
         def call_fn(h, job=None, packet=None, **k):
             seen.append(h)
-            if h == "cursor":
+            if h == "claude-code":
                 return {"harness": h, "status": "NOT_DISPATCHED", "reason": "no invoke path on this host"}
             return {"harness": h, "status": "done"}
 
@@ -132,13 +133,13 @@ class Phase7Carryovers(unittest.TestCase):
         self.assertNotIn("NOT_DISPATCHED", D.WALK_STATUSES)
         self.assertIn("NOT_DISPATCHED", LV.LIVE_WALK)
         self.assertEqual(out["route"]["task_type"], "refactor")
-        self.assertEqual(out["handoff"]["would_send_to"], "cursor")
+        self.assertEqual(out["handoff"]["would_send_to"], "claude-code")
         self.assertEqual(rc, 0, out["handoff"]["status"])
-        self.assertEqual(seen, ["cursor", "grok-build"])
-        self.assertEqual(out["handoff"]["walked"], ["cursor", "grok-build"])
+        self.assertEqual(seen, ["claude-code", "grokbot"])
+        self.assertEqual(out["handoff"]["walked"], ["claude-code", "grokbot"])
         self.assertEqual([a["status"] for a in out["attempts"]], ["NOT_DISPATCHED", "done"])
         self.assertEqual(out["call"]["status"], "done")
-        self.assertEqual(out["call"]["harness"], "grok-build")
+        self.assertEqual(out["call"]["harness"], "grokbot")
 
     def test_c1_real_cursor_call_result_walks_on(self):
         # Cursor's production invoke path is real. Clear that one template, call the
@@ -159,14 +160,16 @@ class Phase7Carryovers(unittest.TestCase):
                     self.assertNotIn("argv", res)
                     self.assertNotIn("argv0", res)
                     return res
+                if h in ("claude-code", "grokbot"):
+                    return {"harness": h, "status": "NOT_DISPATCHED", "reason": "no invoke path on this host"}
                 return {"harness": h, "status": "done"}
 
             rc, out = self._live(path, ledger, runs, call_fn)
             self.assertEqual(rc, 0, out["handoff"]["status"])
-            self.assertEqual(seen, ["cursor", "grok-build"])
-            self.assertEqual(out["handoff"]["walked"][0], "cursor")
-            self.assertEqual(out["handoff"]["walked"][1], "grok-build")
-            cursor = out["attempts"][0]
+            self.assertEqual(seen, ["claude-code", "grokbot", "cursor", "grok-build"])
+            self.assertEqual(out["handoff"]["walked"][:2], ["claude-code", "grokbot"])
+            self.assertEqual(out["handoff"]["walked"][2:4], ["cursor", "grok-build"])
+            cursor = next(a for a in out["attempts"] if a["harness"] == "cursor")
             self.assertEqual(cursor["harness"], "cursor")
             self.assertEqual(cursor["status"], HC.NOT_DISPATCHED)
             self.assertEqual(cursor["reason"], "no invoke path on this host")
@@ -190,7 +193,7 @@ class Phase7Carryovers(unittest.TestCase):
 
         rc, out = self._live(path, ledger, runs, call_fn)
         self.assertEqual(rc, 6)
-        self.assertEqual(seen, ["cursor", "grok-build", "agy-gemini"])
+        self.assertEqual(seen, ["claude-code", "grokbot", "cursor", "grok-build", "agy-gemini"])
         self.assertEqual(out["handoff"]["walked"], seen)
         self.assertTrue(all(a["status"] == "NOT_DISPATCHED" for a in out["attempts"]))
         self.assertEqual(out["call"]["status"], "NOT_DISPATCHED")
@@ -223,7 +226,7 @@ class Phase7Carryovers(unittest.TestCase):
         r = self._route(text, udir)
         self.assertEqual(r["task_type"], "research")
         self.assertFalse(r["lan"])
-        self.assertEqual([row["usage"] for row in r["ranked"]], ["config-gap"] * 3)
+        self.assertEqual([row["usage"] for row in r["ranked"]], ["config-gap"] * 5)
         self.assertTrue(all(row["U"] == 0.0 and row["H"] == 1.0 for row in r["ranked"]))
         self.assertEqual(r["basis"], "ability-only")
         self.assertEqual(r["ranked"][0]["harness"], "agy-gemini")
@@ -236,8 +239,10 @@ class Phase7Carryovers(unittest.TestCase):
         self.assertFalse(r["lan"])
         self.assertEqual(r["basis"], "ability-only")
         self.assertEqual([row["harness"] for row in r["ranked"]],
-                         ["cursor", "grok-build", "agy-gemini"])
-        self.assertEqual(r["decided_by"], "score")
+                         ["cursor", "claude-code", "grok-build", "grokbot", "agy-gemini"])
+        self.assertEqual(r["decided_by"], "score tie -> fallback order")
+        metered = [row["harness"] for row in r["ranked"] if row["harness"] in ("grok-build", "cursor", "agy-gemini")]
+        self.assertEqual(metered, ["cursor", "grok-build", "agy-gemini"])
         self.assertTrue(all(row["usage"] == "config-gap" for row in r["ranked"]))
         cur = r["ranked"][0]
         gb = next(row for row in r["ranked"] if row["harness"] == "grok-build")
@@ -252,8 +257,10 @@ class Phase7Carryovers(unittest.TestCase):
         udir = self._udir("gap-tie")
         reset = (self.now + timedelta(hours=24)).isoformat()
         decl = {"allowance": 100, "window_len_h": 24, "reset_at": reset}
-        gb_counter = UW.record_call("grok-build", n=5, now=self.now, decl=decl, udir=udir)
+        gb_counter = UW.record_call("grok-build", n=2, now=self.now, decl=decl, udir=udir)
         cur_counter = UW.record_call("cursor", n=1, now=self.now, decl=decl, udir=udir)
+        UW.record_call("claude-code", n=3, now=self.now, decl=decl, udir=udir)
+        UW.record_call("grokbot", n=4, now=self.now, decl=decl, udir=udir)
         self.assertGreater(gb_counter["count"], cur_counter["count"])
         self.assertFalse(os.path.exists(os.path.join(udir, "grok-build.json")))
         self.assertFalse(os.path.exists(os.path.join(udir, "cursor.json")))
@@ -284,7 +291,9 @@ class Phase7Carryovers(unittest.TestCase):
         self.assertLessEqual((reset - self.now).total_seconds(), 5 * 3600)
         self.assertEqual(r["task_type"], "refactor")
         self.assertFalse(r["lan"])
-        self.assertEqual(r["ranked"][0]["harness"], "grok-build")
+        names = [row["harness"] for row in r["ranked"]]
+        self.assertLess(names.index("grok-build"), names.index("cursor"))
+        self.assertEqual(r["ranked"][0]["harness"], "claude-code")
 
     def _s7(self, udir, window_h, reset_h):
         h = "grok-build"
@@ -313,7 +322,7 @@ class Phase7Carryovers(unittest.TestCase):
         self.assertGreater(gb["H"], 0)
         agy_why = next(why for name, why in r["skipped"] if name == "agy-gemini")
         self.assertIn("reserve", agy_why)
-        self.assertEqual(r["ranked"][0]["harness"], "grok-build")
+        self.assertEqual(r["ranked"][0]["harness"], "grokbot")
 
     def test_s7_window_24h(self):
         udir = self._udir("s7-24h")
@@ -326,7 +335,7 @@ class Phase7Carryovers(unittest.TestCase):
         self.assertGreater(gb["H"], 0)
         agy_why = next(why for name, why in r["skipped"] if name == "agy-gemini")
         self.assertIn("reserve", agy_why)
-        self.assertEqual(r["ranked"][0]["harness"], "grok-build")
+        self.assertEqual(r["ranked"][0]["harness"], "grokbot")
 
     def test_s7_window_168h(self):
         udir = self._udir("s7-168h")
@@ -359,7 +368,9 @@ class Phase7Carryovers(unittest.TestCase):
         self.assertEqual(short["A"], long["A"])
         self.assertEqual(short["H"], long["H"])
         self.assertGreater(short["U"], long["U"])
-        self.assertEqual(r["ranked"][0]["harness"], "cursor")
+        names = [row["harness"] for row in r["ranked"]]
+        self.assertLess(names.index("cursor"), names.index("grok-build"))
+        self.assertEqual(r["ranked"][0]["harness"], "claude-code")
         self.assertNotIn("async-fake", [row["harness"] for row in r["ranked"]])
 
     def test_dispatcher_uses_public_usage_writer_helpers(self):
@@ -440,7 +451,8 @@ class Phase7Carryovers(unittest.TestCase):
             caps[h]["enabled"] = False
         udir = self._udir("enabled")
         r = D.route("Objective: Fix the build script.\n", self.capmap, caps, udir=udir, now=self.now_ts)
-        self.assertEqual([row["harness"] for row in r["ranked"]], POOL)
+        self.assertEqual([row["harness"] for row in r["ranked"]], ["grok-build", "cursor", "claude-code", "grokbot", "agy-gemini"])
+        self.assertEqual([row["harness"] for row in r["ranked"] if row["harness"] in POOL], POOL)
         self.assertEqual(r["skipped"], [])
         self.assertNotIn("cursor", [h for h, _why in r["skipped"]])
         self.assertNotIn("grok-build", [h for h, _why in r["skipped"]])

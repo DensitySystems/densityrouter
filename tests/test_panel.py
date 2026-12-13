@@ -52,7 +52,7 @@ def _body():
 
 class PanelTests(unittest.TestCase):
     def setUp(self):
-        self.assertTrue(_CAPS_SHA.startswith("02a81b2eb0a8"))
+        self.assertTrue(_CAPS_SHA.startswith("0ea30f5ac048"))
         self.tmp = tempfile.mkdtemp()
         self.defaults = os.path.join(self.tmp, "defaults.json")
         self.config = os.path.join(self.tmp, "machine.config")

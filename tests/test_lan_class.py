@@ -125,14 +125,16 @@ class LanClass(unittest.TestCase):
         r = D.route(text, CAP, CAPS)
         self.assertFalse(r["lan"])
         self.assertEqual(r["task_type"], "research")
-        self.assertEqual(r["ranked"][0]["harness"], "agy-gemini")
+        self.assertEqual(r["ranked"][0]["harness"], "grokbot")
+        metered = [row["harness"] for row in r["ranked"] if row["harness"] in ("grok-build", "cursor", "agy-gemini")]
+        self.assertEqual(metered[0], "agy-gemini")
         skipped = dict(r["skipped"])
         self.assertNotIn("cursor", skipped)
         self.assertIn("cursor", [row["harness"] for row in r["ranked"]])
 
     def test_caps_json_unchanged_phase_1b(self):
         got = D.sha256f(os.path.join(ROOT, "caps.json"))
-        self.assertTrue(got.startswith("02a81b2eb0a8"))
+        self.assertTrue(got.startswith("0ea30f5ac048"))
 
     def test_hosts_role_from_schema_is_lan(self):
         self.assertEqual(D.lan_roles(), {"racka", "rackb", "vault", "nd7"})

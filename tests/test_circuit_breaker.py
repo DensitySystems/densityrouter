@@ -10,7 +10,7 @@ import dispatcher as D
 import harness_call as HC
 import live as LV
 
-CAPS_SHA_PREFIX = "02a81b2eb0a8"
+CAPS_SHA_PREFIX = "0ea30f5ac048"
 TEXT = "fix the code"
 POOLS = ("grok-build", "cursor", "agy-gemini")
 

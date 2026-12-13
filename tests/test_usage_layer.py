@@ -75,7 +75,7 @@ class UsageLayer(unittest.TestCase):
         return {"ts": (ts or NOW).isoformat(), "pool": pool, "parse_ok": ok, "tokens": tokens or {"input": 10},
                 "post": {"primary": prim, "read_at": NOW.isoformat(), "pools": {prim: {"used_pct": used, "reset_at": "r"}}}}
     def test_pools_are_separate_no_shared_pool(self):
-        self.assertEqual(set(U.POOLS), {"grok-build", "cursor", "agy-gemini"})
+        self.assertEqual(set(U.POOLS), {"grok-build", "cursor", "agy-gemini", "claude-code", "grokbot"})
         r = U.rollup([self._row("grok-build", 91.0), self._row("cursor", 10.0)], "weekly", NOW)
         self.assertEqual(r["pools"]["grok-build"]["alert"], 90.0); self.assertEqual(r["pools"]["cursor"]["alert"], None)
         self.assertEqual(r["pools"]["agy-gemini"]["used_pct"], "unknown")

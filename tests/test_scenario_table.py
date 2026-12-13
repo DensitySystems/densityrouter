@@ -12,8 +12,9 @@ import dispatcher as D
 import live as LV
 import usage_writer as UW
 
-CAPS_SHA_PREFIX = "02a81b2eb0a8"
+CAPS_SHA_PREFIX = "0ea30f5ac048"
 POOL = ["grok-build", "cursor", "agy-gemini"]
+ROUTED = ["grok-build", "cursor", "agy-gemini", "claude-code", "grokbot"]
 CODE_EDIT = "Objective: Fix the build script.\n"
 REFACTOR = "Objective: Refactor the repo-wide helpers.\n"
 RESEARCH = "Objective: Research the eval notes, read-only.\n"
@@ -26,8 +27,9 @@ def _wall(y, mo, d, hh=12, mm=0, ss=0):
 class ScenarioTable(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        self._env = {k: os.environ.get(k) for k in ("DISPATCH_STATE", "DISPATCH_KILL", "DISPATCH_LIVE")}
+        self._env = {k: os.environ.get(k) for k in ("DISPATCH_STATE", "DISPATCH_KILL", "DISPATCH_LIVE", "USAGE_LEDGER")}
         os.environ["DISPATCH_STATE"] = self.tmp
+        os.environ["USAGE_LEDGER"] = os.path.join(self.tmp, "usage-ledger.jsonl")
         os.environ.pop("DISPATCH_LIVE", None)
         self._kill = D.KILL
         D.KILL = os.path.join(self.tmp, "KILL")
@@ -97,7 +99,8 @@ class ScenarioTable(unittest.TestCase):
         r = self._route(CODE_EDIT, udir)
         self.assertEqual(r["task_type"], "code_edit")
         self.assertFalse(r["lan"])
-        self.assertEqual([row["harness"] for row in r["ranked"]], POOL)
+        self.assertEqual([row["harness"] for row in r["ranked"]], ["grok-build", "cursor", "claude-code", "grokbot", "agy-gemini"])
+        self.assertEqual([row["harness"] for row in r["ranked"] if row["harness"] in POOL], POOL)
         self.assertEqual(r["decided_by"], "score tie -> fallback order")
         self.assertFalse(r["phase1"])
         for row in r["ranked"]:
@@ -132,8 +135,11 @@ class ScenarioTable(unittest.TestCase):
         for hi, lo in zip(by_rem, by_rem[1:]):
             self.assertGreater(remain[hi["harness"]], remain[lo["harness"]])
             self.assertGreater(hi["U"], lo["U"])
-        # Higher remaining is not placed below a lower one.
-        self.assertEqual([row["harness"] for row in r["ranked"]], POOL)
+        # Higher remaining is not placed below a lower one among the metered three.
+        # Ability harnesses are not multiplied by U, so they rank above this burn.
+        names = [row["harness"] for row in r["ranked"]]
+        self.assertEqual(names, ["claude-code", "grokbot", "grok-build", "cursor", "agy-gemini"])
+        self.assertEqual([h for h in names if h in POOL], POOL)
 
     def test_scenario_s3_weekly_waste_beats_cursor_on_refactor(self):
         udir = self._udir("s3")
@@ -151,7 +157,7 @@ class ScenarioTable(unittest.TestCase):
         self.assertEqual(gb["H"], cur["H"])
         self.assertAlmostEqual(cur["U"], 0.80, places=3)
         self.assertGreater(gb["U"], cur["U"])
-        self.assertEqual(r["ranked"][0]["harness"], "grok-build")
+        self.assertEqual(r["ranked"][0]["harness"], "claude-code")
         self.assertLess(
             [row["harness"] for row in r["ranked"]].index("grok-build"),
             [row["harness"] for row in r["ranked"]].index("cursor"))
@@ -164,9 +170,15 @@ class ScenarioTable(unittest.TestCase):
             self._put(udir, h, snap)
             self.assertFalse(os.path.exists(os.path.join(udir, h + ".counter.json")))
         r = self._route(CODE_EDIT, udir)
-        for row in r["ranked"]:
+        for h in POOL:
+            row = self._row(r, h)
             self.assertEqual(row["usage"], "fresh")
             self.assertAlmostEqual(row["U"], 0.60, places=3)
+        for h in ("claude-code", "grokbot"):
+            row = self._row(r, h)
+            self.assertEqual(row["usage"], "config-gap")
+            self.assertEqual(row["U"], 0.0)
+            self.assertGreater(row["score"], 0)
         boosted_dir = self._udir("s4-burn0")
         self._put(boosted_dir, "grok-build", self._snap("grok-build", 60, 24, 24, burn=0))
         boosted = self._route(CODE_EDIT, boosted_dir)
@@ -261,7 +273,7 @@ class ScenarioTable(unittest.TestCase):
         self.assertTrue(r["lan"])
         self.assertEqual(r["task_type"], "browser")
         self.assertEqual([row["harness"] for row in r["ranked"]], ["grok-build"])
-        self.assertEqual(sorted(h for h, _why in r["skipped"]), ["agy-gemini", "cursor"])
+        self.assertEqual(sorted(h for h, _why in r["skipped"]), ["agy-gemini", "claude-code", "cursor", "grokbot"])
         self.assertNotIn("async-fake", [row["harness"] for row in r["ranked"]])
         self.assertNotIn("async-fake", [h for h, _why in r["skipped"]])
 
@@ -292,12 +304,12 @@ class ScenarioTable(unittest.TestCase):
     def test_pool_exactly_three_in_scenarios(self):
         r = self._route(CODE_EDIT, self._udir("pool"))
         names = [row["harness"] for row in r["ranked"]] + [h for h, _why in r["skipped"]]
-        self.assertEqual(sorted(names), sorted(POOL))
-        self.assertEqual(len(names), 3)
-        self.assertEqual(len(set(names)), 3)
+        self.assertEqual(sorted(names), sorted(ROUTED))
+        self.assertEqual(len(names), 5)
+        self.assertEqual(len(set(names)), 5)
         self.assertNotIn("async-fake", names)
         self.assertNotIn("local", names)
-        self.assertEqual(list(D.FALLBACK), POOL)
+        self.assertEqual(list(D.FALLBACK), ROUTED)
 
 
 if __name__ == "__main__":

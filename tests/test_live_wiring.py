@@ -54,8 +54,8 @@ class Live(unittest.TestCase):
     def test_flag_on_fake_exactly_one_routed_call(self):
         rc, out = self.go(ON, call_fn=self.fake)
         self.assertEqual(rc, 0, json.dumps(out)); self.assertEqual(len(self.calls), 1)
-        self.assertEqual(self.calls[0], ("grok-build", out["handoff"]["job"]))
-        self.assertIn("ROUTED LIVE -> grok-build", out["handoff"]["status"])
+        self.assertEqual(self.calls[0], ("claude-code", out["handoff"]["job"]))
+        self.assertIn("ROUTED LIVE -> claude-code", out["handoff"]["status"])
         self.assertIsNone(D.lease_held(out["handoff"]["job"]))  # lease released after call
     def test_flag_on_default_path_uses_patched_call(self):
         H.call = self.fake  # default wiring, still fake; the grok persistent session is faked off (never a real CLI)

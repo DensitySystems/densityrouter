@@ -217,7 +217,8 @@ class ManualSelectTests(unittest.TestCase):
         got = self._route(udir, text)
         base = self._route(udir, RESEARCH)
         self.assertEqual([r["harness"] for r in base["ranked"]][0], "agy-gemini")
-        self.assertEqual([r["harness"] for r in got["ranked"]], ["cursor", "agy-gemini", "grok-build"])
+        self.assertEqual([r["harness"] for r in got["ranked"]], ["cursor", "agy-gemini", "grokbot", "grok-build", "claude-code"])
+        self.assertEqual([h for h in [r["harness"] for r in got["ranked"]] if h in ("grok-build", "cursor", "agy-gemini")], ["cursor", "agy-gemini", "grok-build"])
         self.assertEqual(self._scores(got), self._scores(base))
         self.assertEqual(got["decided_by"], "packet harness -> cursor")
         self.assertEqual(got["task_type"], "research")
@@ -234,7 +235,9 @@ class ManualSelectTests(unittest.TestCase):
         got = self._route(udir, text)
         base = self._route(udir, CODE)
         self.assertEqual(got["ranked"][0]["harness"], "cursor")
-        self.assertEqual([r["harness"] for r in got["ranked"]][1:], ["grok-build", "agy-gemini"])
+        self.assertEqual([r["harness"] for r in got["ranked"]][1:], ["claude-code", "grokbot", "grok-build", "agy-gemini"])
+        tail = [r["harness"] for r in got["ranked"]][1:]
+        self.assertEqual([h for h in tail if h in ("grok-build", "agy-gemini")], ["grok-build", "agy-gemini"])
         self.assertEqual(self._scores(got), self._scores(base))
         self.assertEqual(got["decided_by"], "packet harness -> cursor")
         for row in got["ranked"]:

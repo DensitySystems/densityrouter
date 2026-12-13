@@ -22,8 +22,10 @@ class DE(unittest.TestCase):
         r = D.route(t, CAP, CAPS); print("\n  N1 browser:", r["lan"], r["ranked"][0]["harness"])
         ranked = [row["harness"] for row in r["ranked"]]
         self.assertFalse(r["lan"])
-        # Best browser ability of the route pool (agy-gemini 0.3 > grok-build 0.2 > cursor 0.1).
-        self.assertEqual(r["ranked"][0]["harness"], "agy-gemini")
+        # Ability-only grokbot (browser 0.2) outranks metered agy-gemini when U is below 1.
+        self.assertEqual(r["ranked"][0]["harness"], "grokbot")
+        metered = [row["harness"] for row in r["ranked"] if row["harness"] in ("grok-build", "cursor", "agy-gemini")]
+        self.assertEqual(metered[0], "agy-gemini")
         self.assertNotIn("async-fake", ranked)
         self.assertNotIn("async-fake", [h for h, _why in r["skipped"]])
     def test_n1_declared_field_wins(self):

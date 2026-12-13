@@ -22,8 +22,9 @@ ON = {"DISPATCH_LIVE": "1"}
 class LiveSelection(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        self._env = {k: os.environ.get(k) for k in ("DISPATCH_STATE", "DISPATCH_KILL", "DENSITYROUTER_CONFIG")}
+        self._env = {k: os.environ.get(k) for k in ("DISPATCH_STATE", "DISPATCH_KILL", "DENSITYROUTER_CONFIG", "USAGE_LEDGER")}
         os.environ["DISPATCH_STATE"] = self.tmp
+        os.environ["USAGE_LEDGER"] = os.path.join(self.tmp, "usage-ledger.jsonl")
         self._kill = D.KILL
         D.KILL = os.path.join(self.tmp, "KILL")
         os.environ["DISPATCH_KILL"] = D.KILL
@@ -70,6 +71,28 @@ class LiveSelection(unittest.TestCase):
 
     def _scores(self, route):
         return {row["harness"]: row["score"] for row in route["ranked"]}
+
+    def _boost(self, pcts, burn=0, window=24, hours=1):
+        """Known burn 0 near reset. U rises above 1 so a metered row can beat an ability twin."""
+        udir = os.path.join(self.tmp, "boost-%d" % len(os.listdir(self.tmp)))
+        os.makedirs(udir)
+        now = datetime.now(timezone.utc)
+        for h, pct in pcts.items():
+            snap = {
+                "harness": h,
+                "remaining_pct": pct,
+                "window_len_h": window,
+                "reset_at": (now + timedelta(hours=hours)).isoformat(),
+                "read_at": now.isoformat(),
+            }
+            if burn is not None:
+                snap["burn_pct_per_h"] = burn
+            with open(os.path.join(udir, h + ".json"), "w", encoding="utf-8") as f:
+                json.dump(snap, f)
+        return udir
+
+    def _ahead(self):
+        return self._boost({h: 80 for h in D.FALLBACK})
 
     def _snaps(self, pcts):
         udir = os.path.join(self.tmp, "usage-%s" % len(pcts))
@@ -144,8 +167,9 @@ class LiveSelection(unittest.TestCase):
 
     def test_density_sends_the_stored_word(self):
         self.assertIs(C.policy()["effort_sent"], True)
-        rc, out, _path = self._go(TWO, "PACKET-EFFORT.md")
-        direct = D.route(TWO, self.capmap, self.caps)
+        udir = self._ahead()
+        rc, out, _path = self._go(TWO, "PACKET-EFFORT.md", udir=udir)
+        direct = D.route(TWO, self.capmap, self.caps, udir=udir)
         self.assertEqual(rc, 0, out["handoff"]["status"])
         self.assertEqual([c["h"] for c in self.calls], ["grok-build"])
         argv = self.calls[0]["argv"]
@@ -178,7 +202,8 @@ class LiveSelection(unittest.TestCase):
 
     def test_model_line_on_the_winner_still_pins(self):
         text = RESEARCH + "Model: agy-gemini\n"
-        rc, out, _path = self._go(text, "PACKET-MODEL.md", call_fn=self._fail)
+        udir = self._ahead()
+        rc, out, _path = self._go(text, "PACKET-MODEL.md", udir=udir, call_fn=self._fail)
         self.assertTrue(out["route"]["decided_by"].startswith("score"))
         self.assertEqual(out["route"]["ranked"][0]["harness"], "agy-gemini")
         self.assertEqual(rc, 6)
@@ -197,7 +222,16 @@ class LiveSelection(unittest.TestCase):
         self.assertTrue(out["handoff"]["pinned"])
 
     def test_unranked_line_does_not_pin(self):
-        udir = self._snaps({"grok-build": 80, "cursor": 15, "agy-gemini": 80})
+        udir = self._boost({"grok-build": 80, "agy-gemini": 80})
+        cursor = {
+            "harness": "cursor",
+            "remaining_pct": 15,
+            "window_len_h": 168,
+            "reset_at": (datetime.now(timezone.utc) + timedelta(hours=100)).isoformat(),
+            "read_at": datetime.now(timezone.utc).isoformat(),
+        }
+        with open(os.path.join(udir, "cursor.json"), "w", encoding="utf-8") as handle:
+            json.dump(cursor, handle)
         text = CODE + "Harness: cursor\n"
         rc, out, _path = self._go(text, "PACKET-RED.md", udir=udir)
         direct = D.route(text, self.capmap, self.caps, udir=udir)
@@ -223,7 +257,7 @@ class LiveSelection(unittest.TestCase):
         saved, session_fn = self._arm_session(prompts, opened)
         try:
             rc, out, _path = self._go(
-                CODE, "PACKET-SESS.md", real=True,
+                CODE, "PACKET-SESS.md", udir=self._ahead(), real=True,
                 session_fn=session_fn,
                 reader_fn=self._noread,
                 reap_fn=lambda *a, **k: [])
@@ -242,14 +276,15 @@ class LiveSelection(unittest.TestCase):
         prompts, opened = [], []
         saved, session_fn = self._arm_session(prompts, opened)
         try:
+            udir = self._ahead()
             rc, out, _path = self._go(
-                TWO, "PACKET-GROK-EFFORT.md", real=True,
+                TWO, "PACKET-GROK-EFFORT.md", udir=udir, real=True,
                 session_fn=session_fn,
                 reader_fn=self._noread,
                 reap_fn=lambda *a, **k: [])
         finally:
             self._disarm(saved)
-        direct = D.route(TWO, self.capmap, self.caps)
+        direct = D.route(TWO, self.capmap, self.caps, udir=udir)
         row = next(r for r in out["route"]["ranked"] if r["harness"] == "grok-build")
         self.assertIs(C.policy()["effort_sent"], True)
         self.assertEqual(row["effort"], "medium")
@@ -269,14 +304,15 @@ class LiveSelection(unittest.TestCase):
         prompts, opened = [], []
         saved, session_fn = self._arm_session(prompts, opened)
         try:
+            udir = self._ahead()
             rc, out, _path = self._go(
-                TWO, "PACKET-CLUTCH-SESS.md", real=True,
+                TWO, "PACKET-CLUTCH-SESS.md", udir=udir, real=True,
                 session_fn=session_fn,
                 reader_fn=self._noread,
                 reap_fn=lambda *a, **k: [])
         finally:
             self._disarm(saved)
-        density = D.route(TWO, self.capmap, self.caps, profile="density")
+        density = D.route(TWO, self.capmap, self.caps, udir=udir, profile="density")
         row = next(r for r in out["route"]["ranked"] if r["harness"] == "grok-build")
         self.assertEqual(row["effort"], "medium")
         self.assertEqual(row["score"], density["ranked"][0]["score"])
@@ -293,7 +329,7 @@ class LiveSelection(unittest.TestCase):
         saved, _session_fn = self._arm_session(prompts, opened)
         try:
             rc, out, _path = self._go(
-                CODE, "PACKET-HEADLESS.md", real=True,
+                CODE, "PACKET-HEADLESS.md", udir=self._ahead(), real=True,
                 reader_fn=self._noread,
                 reap_fn=lambda *a, **k: [])
         finally:

@@ -10,7 +10,7 @@ HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE);
 import dispatcher as D
 import harness_call as HC
 
-CAPS_SHA_PREFIX = "02a81b2eb0a8"
+CAPS_SHA_PREFIX = "0ea30f5ac048"
 TEXT = "fix the code"
 POOLS = ("grok-build", "cursor", "agy-gemini")
 STORED = {"grok-build": "high", "cursor": "max", "agy-gemini": "low"}
@@ -97,15 +97,15 @@ class EffortAxisTests(unittest.TestCase):
         self.assertEqual(empty["ranked"][0]["harness"], high["ranked"][0]["harness"])
         self.assertEqual(empty["ranked"][0]["score"], high["ranked"][0]["score"])
         self.assertEqual(high["ranked"][0]["score"], other["ranked"][0]["score"])
-        self.assertNotIn("effort", empty["ranked"][0])
-        self.assertEqual(high["ranked"][0]["effort"], "high")
-        self.assertEqual(other["ranked"][0]["effort"], "max")
+        self.assertNotIn("effort", self._row(empty, "grok-build"))
+        self.assertEqual(self._row(high, "grok-build")["effort"], "high")
+        self.assertEqual(self._row(other, "grok-build")["effort"], "max")
         for left, right in zip(empty["ranked"], high["ranked"]):
             self.assertEqual(left["harness"], right["harness"])
             self.assertEqual(left["score"], right["score"])
 
     def test_effort_is_not_a_harness_name(self):
-        self.assertEqual(list(D.FALLBACK), ["grok-build", "cursor", "agy-gemini"])
+        self.assertEqual(list(D.FALLBACK), ["grok-build", "cursor", "agy-gemini", "claude-code", "grokbot"])
         for h in D.FALLBACK:
             self.assertNotIn("@", h)
         self.assertNotIn("model@effort", "".join(D.FALLBACK))

@@ -33,7 +33,7 @@ _DEFAULTS_SHA = _sha(os.path.join(ROOT, "densityrouter.defaults.json"))
 
 class StatsHarness(unittest.TestCase):
     def setUp(self):
-        self.assertTrue(_CAPS_SHA.startswith("02a81b2eb0a8"))
+        self.assertTrue(_CAPS_SHA.startswith("0ea30f5ac048"))
         self.tmp = tempfile.mkdtemp()
         self.config = os.path.join(self.tmp, "machine.config")
         self.cap = os.path.join(self.tmp, "capability-map.json")

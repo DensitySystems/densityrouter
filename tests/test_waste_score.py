@@ -9,7 +9,7 @@ HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE);
 import dispatcher as D
 import usage_writer as UW
 
-CAPS_SHA_PREFIX = "02a81b2eb0a8"
+CAPS_SHA_PREFIX = "0ea30f5ac048"
 
 
 def _wall(y, mo, d, hh=12, mm=0, ss=0):
@@ -19,11 +19,17 @@ def _wall(y, mo, d, hh=12, mm=0, ss=0):
 class WasteScoreTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
+        self._usage_ledger = os.environ.get("USAGE_LEDGER")
+        os.environ["USAGE_LEDGER"] = os.path.join(self.tmp, "usage-ledger.jsonl")
         self._decl = copy.deepcopy(UW.DECLARATIONS)
 
     def tearDown(self):
         UW.DECLARATIONS.clear()
         UW.DECLARATIONS.update(self._decl)
+        if self._usage_ledger is None:
+            os.environ.pop("USAGE_LEDGER", None)
+        else:
+            os.environ["USAGE_LEDGER"] = self._usage_ledger
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _udir(self, name):

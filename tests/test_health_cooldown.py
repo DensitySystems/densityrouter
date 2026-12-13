@@ -8,7 +8,7 @@ HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE);
 import dispatcher as D
 import harness_call as HC
 
-CAPS_SHA_PREFIX = "02a81b2eb0a8"
+CAPS_SHA_PREFIX = "0ea30f5ac048"
 # Test-only cooldown length. HEALTH_COOLDOWN_S stays unset.
 N_FIXTURE = 60
 TEXT = "fix the code"

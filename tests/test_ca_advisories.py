@@ -92,7 +92,7 @@ class LiveCwdAndWalk(unittest.TestCase):
         subprocess.run = boom
         HC.subprocess.run = boom
         ranked = [r["harness"] for r in D.route(TEXT, self.capmap, self.caps)["ranked"] if r["score"] is not None]
-        self.assertEqual(ranked, ["grok-build", "cursor", "agy-gemini"])
+        self.assertEqual(ranked, ["claude-code", "grokbot", "grok-build", "cursor", "agy-gemini"])
         self.assertNotIn("async-fake", ranked)
         self.assertEqual(D.WALK_STATUSES, WALK)
         self.assertNotIn("NOT_DISPATCHED", D.WALK_STATUSES)
@@ -128,7 +128,7 @@ class LiveCwdAndWalk(unittest.TestCase):
         self.assertEqual(rc, 0, out["handoff"]["status"])
         self.assertEqual(len(seen), 1)
         h, job, cwd = seen[0]
-        self.assertEqual(h, "grok-build")
+        self.assertEqual(h, "claude-code")
         self.assertEqual(job, out["handoff"]["job"])
         expect = os.path.join(os.path.dirname(LV.live_file(env)), "jobs", job)
         self.assertEqual(cwd, expect)
@@ -142,14 +142,14 @@ class LiveCwdAndWalk(unittest.TestCase):
 
         def call_fn(h, job=None, packet=None, **k):
             seen.append(h)
-            if h == "grok-build":
+            if h in ("claude-code", "grokbot", "grok-build"):
                 return {"harness": h, "status": "failed_hold:not_installed"}
             return {"harness": h, "status": "done"}
 
         _env, rc, out = self._live(call_fn)
         self.assertEqual(rc, 0, out["handoff"]["status"])
-        self.assertEqual(seen, ["grok-build", "cursor"])
-        self.assertEqual(out["handoff"]["walked"], ["grok-build", "cursor"])
+        self.assertEqual(seen, ["claude-code", "grokbot", "grok-build", "cursor"])
+        self.assertEqual(out["handoff"]["walked"], ["claude-code", "grokbot", "grok-build", "cursor"])
         self.assertEqual(out["attempts"][0]["status"], "failed_hold:not_installed")
         self.assertEqual(out["call"]["harness"], "cursor")
         self.assertEqual(out["call"]["status"], "done")
