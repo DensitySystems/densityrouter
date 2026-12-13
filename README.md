@@ -92,7 +92,7 @@ The panel listens on localhost port 8941 and on no other address. Core-A reaches
 
 `GatewayPorts` stays `no`. `ExitOnForwardFailure` is `yes`. The tunnel is not configured to listen on a wildcard address, an IPv6 unspecified address, a Tailscale address, or any public address.
 
-Start it with `scripts/panel-core-a-tunnel.sh on` from this repo. The panel process itself stays on localhost.
+The user service `densityrouter-panel-core-a.service` runs this tunnel from this repo and restarts it on failure. Start it by hand with `scripts/panel-core-a-tunnel.sh on` from this repo. The panel process itself stays on localhost.
 
 Turn that access off with one command:
 

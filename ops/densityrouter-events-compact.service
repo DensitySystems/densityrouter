@@ -3,6 +3,7 @@ Description=Compact densityrouter event logs
 
 [Service]
 Type=oneshot
-WorkingDirectory=/var/home/densify/agentic/projects/densityrouter-b3
-Environment=DENSITYROUTER_CONFIG=/var/home/densify/agentic/projects/densityrouter-b3/densityrouter.config.example
-ExecStart=/usr/bin/python3 /var/home/densify/agentic/projects/densityrouter-b3/events.py compact
+WorkingDirectory=/var/home/densify/agentic/projects/densityrouter-ws0
+Environment=DENSITYROUTER_CONFIG=/var/home/densify/agentic/projects/densityrouter-ws0/densityrouter.config.example
+Environment=DISPATCH_STATE=/var/home/densify/agentic/projects/densityrouter-ws0/state
+ExecStart=/usr/bin/python3 /var/home/densify/agentic/projects/densityrouter-ws0/events.py compact

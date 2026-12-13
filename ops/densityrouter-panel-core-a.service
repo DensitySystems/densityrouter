@@ -1,0 +1,13 @@
+[Unit]
+Description=Densityrouter Core-A panel tunnel
+
+[Service]
+Type=simple
+WorkingDirectory=/var/home/densify/agentic/projects/densityrouter-ws0
+Environment=DENSITYROUTER_TUNNEL_FOREGROUND=1
+ExecStart=/var/home/densify/agentic/projects/densityrouter-ws0/scripts/panel-core-a-tunnel.sh on
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

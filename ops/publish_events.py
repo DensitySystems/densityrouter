@@ -25,7 +25,7 @@ os.environ.setdefault(
 import dispatcher
 
 DEFAULT_SOURCE = "/var/home/densify/agentic/projects/densityrouter-ws0/state/events"
-DEFAULT_REPO = "/var/home/densify/agentic/projects/densityrouter-f1"
+DEFAULT_REPO = "/var/home/densify/agentic/projects/densityrouter-ws0"
 _DAY = re.compile(r"^(\d{4}-\d{2}-\d{2})\.jsonl$")
 # Hash, prev, packet_sha12, and a hex commit are not secrets.
 # A password or api-key assignment is, even when redact_text would not hit.
