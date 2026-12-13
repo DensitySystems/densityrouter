@@ -5,6 +5,8 @@ Description=Densityrouter Core-A panel tunnel
 Type=simple
 WorkingDirectory=/var/home/densify/agentic/projects/densityrouter-ws0
 Environment=DENSITYROUTER_TUNNEL_FOREGROUND=1
+Environment=DENSITYROUTER_CONFIG=/var/home/densify/agentic/projects/densityrouter-ws0/densityrouter.config.example
+Environment=DISPATCH_STATE=/var/home/densify/agentic/projects/densityrouter-ws0/state
 ExecStart=/var/home/densify/agentic/projects/densityrouter-ws0/scripts/panel-core-a-tunnel.sh on
 Restart=on-failure
 RestartSec=5
