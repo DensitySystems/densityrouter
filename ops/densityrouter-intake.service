@@ -1,0 +1,9 @@
+[Unit]
+Description=Read Notion intake into densityrouter events
+
+[Service]
+Type=oneshot
+WorkingDirectory=/var/home/densify/agentic/projects/densityrouter-f1
+Environment=DENSITYROUTER_CONFIG=/var/home/densify/agentic/projects/densityrouter-f1/densityrouter.config.example
+EnvironmentFile=/var/home/densify/agentic/jobs/recollect-sync/recollect/.local/notion-sync/.env
+ExecStart=/usr/bin/python3 /var/home/densify/agentic/projects/densityrouter-f1/intake.py --live
