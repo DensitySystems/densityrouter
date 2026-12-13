@@ -104,11 +104,12 @@ def _terminal_kind(status, called):
         return "error"
     return "block"
 
-def _emit_bits(ctx, kind, status, state_dir, tail=False):
+def _emit_bits(ctx, kind, status, state_dir, tail=False, actor=""):
     summary = D.format_event_summary(ctx.pinned, status if tail else "")
     D.append_router_event(
         ctx.run_id, kind, status, summary, state_dir=state_dir,
         harness=ctx.harness, effort=ctx.effort, packet_sha12=ctx.sha12,
+        actor=actor or "",
     )
 
 def _sent_effort(route, harness):
@@ -154,7 +155,7 @@ class _async_read:
             return {"harness": self.h, "parse_ok": False, "state": "read_failed", "error": "timeout (log-only, l300)", "pools": {}, "primary": None}
         return self.res
 
-def run(packet, ledger, runs, capmap, caps, udir=None, env=None, call_fn=None, pin=None, reader_fn=None, session_fn=None, reap_fn=None):
+def run(packet, ledger, runs, capmap, caps, udir=None, env=None, call_fn=None, pin=None, reader_fn=None, session_fn=None, reap_fn=None, actor=""):
     """Returns (rc, out). call_fn is injectable for tests only (fake harness); defaults are real.
     Usage (router build 8b, l289-l292): reader_fn(h) defaults to usage_layer.read_usage (the CLI's own /usage) when
     call_fn is the real harness_call.call; an injected call_fn with no reader_fn records "not_read" (never a number).
@@ -163,8 +164,10 @@ def run(packet, ledger, runs, capmap, caps, udir=None, env=None, call_fn=None, p
     pin is tests/operator only. None leaves routing unchanged. A refused pin returns 7 and sends nothing.
     A packet Harness or Model line that names a ranked harness is that pin when the caller did not pass one.
     The walk is then that harness only. A stored effort word is passed to build_argv when effort_sent is true.
-    A grok-build real call uses that argv, not the persistent session, when the word is non-empty.
-    The session prompt is the packet text. It does not receive the word.
+    An unattended grok-build call uses build_argv (grok -p). The persistent session runs only when
+    session_fn is injected. A non-empty effort word, when effort_sent is true, is placed on that argv.
+    When a test injects the session and no word is sent, the session prompt is the packet text.
+    It does not receive the word.
     A pin in ROUTE_EXCLUDED (config route=false) is that refusal: nothing is leased or called. The walk is that harness only.
     A live packet with redaction hits returns 8 and sends nothing.
     Walks scored candidates on failed_retryable, timed_out, failed_hold:usage, and failed_hold:not_installed.
@@ -173,18 +176,17 @@ def run(packet, ledger, runs, capmap, caps, udir=None, env=None, call_fn=None, p
     A pin tries only that harness, so a pinned NOT_DISPATCHED or other failure exits 6 after that one attempt.
     A real PENDING keeps the lease until its deadline or until the receipt file is on disk; every other result releases it before the next harness.
     Exit 0 only for done or PENDING. NOT_DISPATCHED is not success.
-    r3 (l298/l300): a grok-build real call with no sent effort word goes through one persistent grok session
-    (session_fn injectable). A non-empty effort word on that row, when effort_sent is true, uses build_argv and
-    harness_call.call instead. Usage reads are async and log-only; a reader that throws or times out logs parse_ok
-    false / read_failed and the result is still written.
+    r3 (l298/l300): an unattended grok-build call uses harness_call. The persistent session is test-only,
+    via session_fn, and only when no effort word is sent. Usage reads are async and log-only; a reader that
+    throws or times out logs parse_ok false / read_failed and the result is still written.
     Caps are not a route gate (missing, null, or 0 is no ceiling)."""
     e = os.environ if env is None else env
     state_dir = e.get("DISPATCH_STATE") or D.C.path("state_dir")
     if os.path.exists(D.KILL):
-        D.emit_kill_peek(packet, pin=pin, state_dir=state_dir)
+        D.emit_kill_peek(packet, pin=pin, state_dir=state_dir, actor=actor or "")
     D.check_kill()
     # Live records its own events. The inner check must not write a dry-run line.
-    ok, out, hits = D.dry_run(packet, ledger, runs, capmap, caps, udir, emit=False)
+    ok, out, hits = D.dry_run(packet, ledger, runs, capmap, caps, udir, emit=False, actor=actor or "")
     out["mode"] = "live" if live_enabled(env) else "offline"
     with open(packet) as f:
         text = f.read()
@@ -193,7 +195,7 @@ def run(packet, ledger, runs, capmap, caps, udir=None, env=None, call_fn=None, p
         if not pok:
             out["handoff"]["status"] = f"HOLD (live: pinned harness {pin} refused: {why})"
             refused = D.run_bits(text, out.get("route"), pin, True, (out["handoff"].get("packet_sha") or "")[:12])
-            _emit_bits(refused, "block", out["handoff"]["status"], state_dir, tail=True)
+            _emit_bits(refused, "block", out["handoff"]["status"], state_dir, tail=True, actor=actor)
             return 7, out
         out["handoff"]["balancer_choice"] = out["route"]["ranked"][0]["harness"]
         out["handoff"]["would_send_to"] = pin
@@ -205,7 +207,7 @@ def run(packet, ledger, runs, capmap, caps, udir=None, env=None, call_fn=None, p
             if not pok:
                 out["handoff"]["status"] = f"HOLD (live: pinned harness {named} refused: {why})"
                 refused = D.run_bits(text, out.get("route"), named, True, (out["handoff"].get("packet_sha") or "")[:12])
-                _emit_bits(refused, "block", out["handoff"]["status"], state_dir, tail=True)
+                _emit_bits(refused, "block", out["handoff"]["status"], state_dir, tail=True, actor=actor)
                 return 7, out
             out["handoff"]["balancer_choice"] = out["route"]["ranked"][0]["harness"]
             out["handoff"]["would_send_to"] = named
@@ -215,13 +217,13 @@ def run(packet, ledger, runs, capmap, caps, udir=None, env=None, call_fn=None, p
     ctx = D.run_bits(text, out.get("route"), harness, bool(out["handoff"].get("pinned")), (out["handoff"].get("packet_sha") or "")[:12])
     if not live_enabled(env):
         if ok:
-            _emit_bits(ctx, "dispatch", "dry-run", state_dir, tail=False)
+            _emit_bits(ctx, "dispatch", "dry-run", state_dir, tail=False, actor=actor)
         else:
-            _emit_bits(ctx, "block", out["handoff"].get("status") or "HOLD", state_dir, tail=True)
+            _emit_bits(ctx, "block", out["handoff"].get("status") or "HOLD", state_dir, tail=True, actor=actor)
         return (0 if ok else 2), out                       # today's behaviour, unchanged: nothing sent
     if not ok:
         out["handoff"]["status"] = "HOLD (live: dry-run checks failed, nothing sent)"
-        _emit_bits(ctx, "block", out["handoff"]["status"], state_dir, tail=True)
+        _emit_bits(ctx, "block", out["handoff"]["status"], state_dir, tail=True, actor=actor)
         return 2, out
     import harness_call as H
     import usage_layer as UL
@@ -238,10 +240,10 @@ def run(packet, ledger, runs, capmap, caps, udir=None, env=None, call_fn=None, p
     if nhits > 0:
         out["handoff"]["status"] = f"HOLD (live: packet has {nhits} redaction hits, refused, nothing queued)"
         out["packet_redaction_hits"] = nhits
-        _emit_bits(ctx, "block", out["handoff"]["status"], state_dir, tail=True)
+        _emit_bits(ctx, "block", out["handoff"]["status"], state_dir, tail=True, actor=actor)
         return 8, out
     if os.path.exists(D.KILL):
-        _emit_bits(ctx, "block", D.kill_reason(), state_dir, tail=True)
+        _emit_bits(ctx, "block", D.kill_reason(), state_dir, tail=True, actor=actor)
     D.check_kill()
     if pin is not None:
         candidates = [pin]
@@ -262,19 +264,19 @@ def run(packet, ledger, runs, capmap, caps, udir=None, env=None, call_fn=None, p
         nonlocal dispatched
         if dispatched:
             return
-        _emit_bits(ctx, "dispatch", "live", state_dir, tail=False)
+        _emit_bits(ctx, "dispatch", "live", state_dir, tail=False, actor=actor)
         dispatched = True
 
     for h in candidates:
         if os.path.exists(D.KILL):
-            _emit_bits(ctx, "block", D.kill_reason(), state_dir, tail=True)
+            _emit_bits(ctx, "block", D.kill_reason(), state_dir, tail=True, actor=actor)
         D.check_kill()
         got, msg = D.lease_acquire(job, h)
         out["lease"] = msg
         if not got:
             out["handoff"]["status"] = "HOLD (live: lease refused, nothing sent)"
             out["handoff"]["walked"] = walked
-            _emit_bits(ctx, "block", out["handoff"]["status"], state_dir, tail=True)
+            _emit_bits(ctx, "block", out["handoff"]["status"], state_dir, tail=True, actor=actor)
             return 5, out
         keep = False
         held_probe = False
@@ -294,8 +296,8 @@ def run(packet, ledger, runs, capmap, caps, udir=None, env=None, call_fn=None, p
             if gate == "probe":
                 held_probe = True
             word = _sent_effort(out.get("route"), h)
-            # The session pastes the packet only. A sent effort word has to go out on argv.
-            use_session = real_call and h == "grok-build" and word is None
+            # Production uses grok -p. The session is only the injected test double, and only with no sent word.
+            use_session = real_call and h == "grok-build" and word is None and session_fn is not None
             sess = (session_fn or UL.grok_router_session)(cwd) if use_session else None
             # l300: usage reads are LOG-ONLY and never hold the request. Pre runs async beside the call (grok: the
             # session's newest reading, since one pty cannot read and answer at once); post runs async after it.
@@ -397,7 +399,7 @@ def run(packet, ledger, runs, capmap, caps, udir=None, env=None, call_fn=None, p
     out["redaction_hits"] = hits + hit_sum
     out["handoff"]["status"] = f"ROUTED LIVE -> {last_h} ({st})"
     out["handoff"]["walked"] = walked
-    _emit_bits(ctx, _terminal_kind(st, dispatched), out["handoff"]["status"], state_dir, tail=True)
+    _emit_bits(ctx, _terminal_kind(st, dispatched), out["handoff"]["status"], state_dir, tail=True, actor=actor)
     return (0 if st in ("done", "PENDING") else 6), out
 
 def main(argv=None):
@@ -410,9 +412,10 @@ def main(argv=None):
     ap.add_argument("packet"); ap.add_argument("--ledger", default=D.C.path("go_ledger"))
     ap.add_argument("--runs", default=D.C.path("runs")); ap.add_argument("--usage-dir")
     ap.add_argument("--harness", help="tests and operator use only: pin this harness after full checks; refusal exits 7; unset leaves routing unchanged")
+    ap.add_argument("--actor", default=None, help="event actor; a non-empty value wins over DENSITYROUTER_ACTOR")
     x = ap.parse_args(argv); D.check_kill()
     capmap = D.load(os.path.join(HERE, "capability-map.json")); caps = D.load(os.path.join(HERE, "caps.json"))
-    rc, out = run(x.packet, x.ledger, x.runs, capmap, caps, x.usage_dir, pin=x.harness)
+    rc, out = run(x.packet, x.ledger, x.runs, capmap, caps, x.usage_dir, pin=x.harness, actor=D.router_actor(x.actor))
     print(json.dumps(out, indent=1)); sys.exit(rc)
 
 if __name__ == "__main__": main()

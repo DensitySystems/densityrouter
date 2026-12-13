@@ -793,8 +793,18 @@ def format_event_summary(pinned, tail=""):
 def kill_reason():
     return "KILLED: %s present; refusing to act." % KILL
 
-def append_router_event(run_id, kind, status, summary, state_dir=None, harness="", effort="", packet_sha12=""):
-    """Append one event under state_dir/events. harness, effort, and packet_sha12 are stored on the row."""
+def router_actor(flag=None, env=None):
+    """Event actor. A non-empty --actor flag wins, else DENSITYROUTER_ACTOR, else empty."""
+    e = os.environ if env is None else env
+    if isinstance(flag, str) and flag.strip() != "":
+        return flag.strip()
+    val = e.get("DENSITYROUTER_ACTOR") if hasattr(e, "get") else None
+    if isinstance(val, str) and val.strip() != "":
+        return val.strip()
+    return ""
+
+def append_router_event(run_id, kind, status, summary, state_dir=None, harness="", effort="", packet_sha12="", actor=""):
+    """Append one event under state_dir/events. actor, harness, effort, and packet_sha12 are stored on the row."""
     import events as event_log
     key = "DISPATCH_STATE"
     current = os.environ.get(key)
@@ -803,8 +813,9 @@ def append_router_event(run_id, kind, status, summary, state_dir=None, harness="
         os.environ[key] = state_dir
     try:
         sha12 = "" if not packet_sha12 else str(packet_sha12).lower()
+        who = "" if actor is None else str(actor)
         return event_log.append_event(
-            run_id, kind, status=status or "", summary=summary or "",
+            run_id, kind, actor=who, status=status or "", summary=summary or "",
             harness="" if harness is None else str(harness),
             effort="" if effort is None else str(effort),
             packet_sha12=sha12,
@@ -830,17 +841,17 @@ def _peek_run_sha(packet):
         text = raw.decode("utf-8", "replace")
     return packet_run(text) or new_run_id(), sha12
 
-def emit_kill_peek(packet, pin=None, state_dir=None):
+def emit_kill_peek(packet, pin=None, state_dir=None, actor=""):
     """Block event before check_kill. Packet is read only for Run and sha."""
     run_id, sha12 = _peek_run_sha(packet)
     harness = pin if isinstance(pin, str) else ""
     summary = format_event_summary(bool(harness), kill_reason())
     append_router_event(
         run_id, "block", kill_reason(), summary, state_dir=state_dir,
-        harness=harness, effort="", packet_sha12=sha12,
+        harness=harness, effort="", packet_sha12=sha12, actor=actor or "",
     )
 
-def _emit_dry_result(text, out, ok):
+def _emit_dry_result(text, out, ok, actor=""):
     handoff = out.get("handoff") or {}
     harness = handoff.get("would_send_to") or ""
     named = packet_pin_name(text, out.get("route"))
@@ -851,6 +862,7 @@ def _emit_dry_result(text, out, ok):
         append_router_event(
             ctx.run_id, "dispatch", "dry-run", summary,
             harness=ctx.harness, effort=ctx.effort, packet_sha12=ctx.sha12,
+            actor=actor or "",
         )
         return
     status = handoff.get("status") or "HOLD"
@@ -858,6 +870,7 @@ def _emit_dry_result(text, out, ok):
     append_router_event(
         ctx.run_id, "block", status, summary,
         harness=ctx.harness, effort=ctx.effort, packet_sha12=ctx.sha12,
+        actor=actor or "",
     )
 
 def _fallback_name(name):
@@ -1476,9 +1489,9 @@ def find_runs(runs, path):
             if path in l or os.path.basename(path) in l: return l.strip()
     return None
 
-def dry_run(packet, ledger, runs, capmap, caps, udir=None, emit=True):
+def dry_run(packet, ledger, runs, capmap, caps, udir=None, emit=True, actor=""):
     if os.path.exists(KILL):
-        emit_kill_peek(packet)  # Run and sha only; check_kill still exits 3
+        emit_kill_peek(packet, actor=actor)  # Run and sha only; check_kill still exits 3
     check_kill()
     sha = sha256f(packet); name = os.path.basename(packet)
     with open(packet) as f: text = f.read()
@@ -1492,7 +1505,7 @@ def dry_run(packet, ledger, runs, capmap, caps, udir=None, emit=True):
                "status": "WOULD DISPATCH (dry-run, nothing sent)" if ok else "HOLD"}
     out, hits = redact({"handoff": handoff, "route": r, "runs_row_found": bool(rrow)})
     if emit:
-        _emit_dry_result(text, out, ok)
+        _emit_dry_result(text, out, ok, actor=actor)
     return ok, out, hits
 
 def main():
@@ -1503,10 +1516,12 @@ def main():
     a = sp.add_parser("route-choose"); a.add_argument("packet"); a.add_argument("--usage-dir")
     a = sp.add_parser("dispatch"); a.add_argument("packet"); a.add_argument("--dry-run", action="store_true", required=True)
     a.add_argument("--ledger", default=C.path("go_ledger")); a.add_argument("--runs", default=C.path("runs")); a.add_argument("--usage-dir")
+    a.add_argument("--actor", default=None, help="event actor; a non-empty value wins over DENSITYROUTER_ACTOR")
     a = sp.add_parser("adapters")
     a = sp.add_parser("live", help="LIVE-WIRING r1: live caller; offline unless env DISPATCH_LIVE is exactly 1")
     a.add_argument("packet"); a.add_argument("--ledger", default=C.path("go_ledger")); a.add_argument("--runs", default=C.path("runs")); a.add_argument("--usage-dir")
     a.add_argument("--harness", help="tests and operator use only: pin this harness after full checks; refusal exits 7; unset leaves routing unchanged")
+    a.add_argument("--actor", default=None, help="event actor; a non-empty value wins over DENSITYROUTER_ACTOR")
     x = ap.parse_args(); check_kill()
     capmap = load(os.path.join(HERE, "capability-map.json")); caps = load(os.path.join(HERE, "caps.json"))
     if x.cmd == "usage-snapshot":
@@ -1522,13 +1537,13 @@ def main():
         print("PRECEDENCE: hard rules -> score -> fallback (tie/unknown only)")
         print(json.dumps(r, indent=1))
     elif x.cmd == "dispatch":
-        ok, out, hits = dry_run(x.packet, x.ledger, x.runs, capmap, caps, x.usage_dir)
+        ok, out, hits = dry_run(x.packet, x.ledger, x.runs, capmap, caps, x.usage_dir, actor=router_actor(x.actor))
         if out["route"]["phase1"]: print(PHASE1_NOTE)
         print(json.dumps(out, indent=1)); print(f"redaction_hits={hits}")
         sys.exit(0 if ok else 2)
     elif x.cmd == "live":
         import live as LV  # lazy: offline commands never import the live path
-        rc, out = LV.run(x.packet, x.ledger, x.runs, capmap, caps, x.usage_dir, pin=x.harness)
+        rc, out = LV.run(x.packet, x.ledger, x.runs, capmap, caps, x.usage_dir, pin=x.harness, actor=router_actor(x.actor))
         print(json.dumps(out, indent=1)); sys.exit(rc)
     elif x.cmd == "adapters":
         print(json.dumps(ADAPTERS, indent=1)); print(f"global kill file: {KILL}")

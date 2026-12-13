@@ -288,6 +288,25 @@ class LiveSelection(unittest.TestCase):
         self.assertEqual(self.calls, [])
         self.assertEqual(out["attempts"][0].get("argv0"), "grok (persistent session)")
 
+    def test_unattended_grok_uses_headless_argv(self):
+        prompts, opened = [], []
+        saved, _session_fn = self._arm_session(prompts, opened)
+        try:
+            rc, out, _path = self._go(
+                CODE, "PACKET-HEADLESS.md", real=True,
+                reader_fn=self._noread,
+                reap_fn=lambda *a, **k: [])
+        finally:
+            self._disarm(saved)
+        self.assertEqual(rc, 0, out["handoff"]["status"])
+        self.assertEqual(opened, [])
+        self.assertEqual(prompts, [])
+        self.assertEqual([c["h"] for c in self.calls], ["grok-build"])
+        argv = self.calls[0]["argv"]
+        self.assertEqual(argv, HC.build_argv("grok-build", CODE))
+        self.assertIn("-p", argv)
+        self.assertNotEqual(out["attempts"][0].get("argv0"), "grok (persistent session)")
+
     def test_clutch_does_not_send_the_word(self):
         self._profile("clutch")
         self.assertIs(C.policy()["effort_sent"], False)

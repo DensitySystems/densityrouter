@@ -25,9 +25,10 @@ class RunEvents(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.state = os.path.join(self.tmp, "state")
         os.makedirs(self.state)
-        self._env = {k: os.environ.get(k) for k in ("DISPATCH_STATE", "DISPATCH_KILL", "DISPATCH_LIVE")}
+        self._env = {k: os.environ.get(k) for k in ("DISPATCH_STATE", "DISPATCH_KILL", "DISPATCH_LIVE", "DENSITYROUTER_ACTOR")}
         os.environ["DISPATCH_STATE"] = self.state
         os.environ.pop("DISPATCH_LIVE", None)
+        os.environ.pop("DENSITYROUTER_ACTOR", None)
         self._kill = D.KILL
         D.KILL = os.path.join(self.tmp, "KILL")
         os.environ["DISPATCH_KILL"] = D.KILL
@@ -464,6 +465,57 @@ class RunEvents(unittest.TestCase):
         self.assertEqual(len(walked), 1)
         kinds = [item["kind"] for item in self._rows() if item["run_id"] == "walk-kill"]
         self.assertEqual(kinds, ["dispatch", "block"])
+
+    def test_router_actor_flag_beats_env(self):
+        os.environ["DENSITYROUTER_ACTOR"] = "from-env"
+        self.assertEqual(D.router_actor("  grokbot  "), "grokbot")
+        self.assertEqual(D.router_actor(""), "from-env")
+        self.assertEqual(D.router_actor("   "), "from-env")
+        self.assertEqual(D.router_actor(None), "from-env")
+        os.environ["DENSITYROUTER_ACTOR"] = "   "
+        self.assertEqual(D.router_actor(None), "")
+        os.environ.pop("DENSITYROUTER_ACTOR", None)
+        self.assertEqual(D.router_actor(None, env={}), "")
+        self.assertEqual(D.router_actor(None), "")
+
+    def test_dry_run_actor_stays_on_its_field(self):
+        path, ledger, runs, sha12 = self._packet("PACKET-ACTOR.md", BASE + "Run: actor-id\nEffort: low\n")
+        ok, out, _hits = D.dry_run(path, ledger, runs, self.capmap, self.caps, actor="grokbot")
+        self.assertTrue(ok)
+        row = self._rows()[0]
+        self.assertEqual(row["actor"], "grokbot")
+        self.assertEqual(row["kind"], "dispatch")
+        self.assertEqual(row["run_id"], "actor-id")
+        harness = out["handoff"]["would_send_to"]
+        self.assertEqual(row["harness"], harness)
+        self.assertEqual(row["effort"], "low")
+        self.assertEqual(row["packet_sha12"], sha12)
+        self.assertEqual(row["summary"], "pinned=false")
+        self.assertNotIn("grokbot", row["summary"])
+        self.assertNotIn("harness=", row["summary"])
+        self.assertNotIn("effort=", row["summary"])
+        self.assertNotIn("packet_sha12=", row["summary"])
+
+    def test_live_actor_on_dispatch_and_done(self):
+        path, ledger, runs, sha12 = self._packet("PACKET-LIVE-ACTOR.md", BASE + "Run: live-actor\nEffort: low\n")
+
+        def fake(h, job=None, **_k):
+            return {"harness": h, "status": "done", "stdout": "ok"}
+
+        rc, out = self._live(path, ledger, runs, {"DISPATCH_LIVE": "1"}, call_fn=fake, actor="grokbot")
+        self.assertEqual(rc, 0, out["handoff"]["status"])
+        rows = self._rows()
+        self.assertEqual([row["kind"] for row in rows], ["dispatch", "done"])
+        self.assertEqual({row["run_id"] for row in rows}, {"live-actor"})
+        for row in rows:
+            self.assertEqual(row["actor"], "grokbot")
+            self.assertEqual(row["harness"], out["handoff"]["would_send_to"])
+            self.assertEqual(row["effort"], "low")
+            self.assertEqual(row["packet_sha12"], sha12)
+            self.assertNotIn("grokbot", row["summary"])
+            self.assertNotIn("harness=", row["summary"])
+            self.assertNotIn("effort=", row["summary"])
+            self.assertNotIn("packet_sha12=", row["summary"])
 
 
 if __name__ == "__main__":
