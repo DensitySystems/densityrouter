@@ -98,10 +98,18 @@ class PublishClosed(unittest.TestCase):
     def _head(self):
         return self._git("-C", self.repo, "rev-parse", "HEAD").stdout.strip()
 
-    def _run(self):
+    def _run(self, private_check=None):
+        if private_check is None:
+            private_check = lambda repo: True
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
-            code = P.publish_closed(self.source, self.repo, today=TODAY, git_run=self.git)
+            code = P.publish_closed(
+                self.source,
+                self.repo,
+                today=TODAY,
+                git_run=self.git,
+                private_check=private_check,
+            )
         return code, err.getvalue()
 
     def _write(self, root, name, data):
@@ -134,7 +142,7 @@ class PublishClosed(unittest.TestCase):
         return row, line.encode("utf-8")
 
     def _dest(self, name):
-        return os.path.join(self.repo, "records", "events", name)
+        return os.path.join(self.repo, "events", name)
 
     def _actions(self):
         return [call for call in self.git.calls if call[0] in ("add", "commit", "fetch", "rebase", "push")]
@@ -147,7 +155,7 @@ class PublishClosed(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(err, "")
         self.assertFalse(os.path.exists(self._dest(TODAY.isoformat() + ".jsonl")))
-        self.assertFalse(os.path.isdir(os.path.join(self.repo, "records")))
+        self.assertFalse(os.path.isdir(os.path.join(self.repo, "events")))
         self.assertEqual(self._actions(), [])
         self.assertEqual(self._head(), self.head)
 
@@ -162,17 +170,19 @@ class PublishClosed(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(err, "")
         self.assertEqual(self._actions(), [])
-        self.assertFalse(os.path.isdir(os.path.join(self.repo, "records")))
+        self.assertFalse(os.path.isdir(os.path.join(self.repo, "events")))
         self.assertEqual(self._head(), self.head)
         missing = os.path.join(self.tmp, "absent")
-        code = P.publish_closed(missing, self.repo, today=TODAY, git_run=self.git)
+        code = P.publish_closed(
+            missing, self.repo, today=TODAY, git_run=self.git, private_check=lambda repo: True,
+        )
         self.assertEqual(code, 0)
         self.assertEqual(self._actions(), [])
 
     def test_identical_file_means_no_commit(self):
         _row, blob = self._event("2026-12-11", GENESIS)
         self._write(self.source, "2026-12-11.jsonl", blob)
-        dest = self._write(self.repo, os.path.join("records", "events", "2026-12-11.jsonl"), blob)
+        dest = self._write(self.repo, os.path.join("events", "2026-12-11.jsonl"), blob)
         stamp = os.stat(dest).st_mtime_ns
         code, err = self._run()
         self.assertEqual(code, 0)
@@ -225,7 +235,7 @@ class PublishClosed(unittest.TestCase):
         _row, blob = self._event("2026-12-11", "1" * 64)
         self._write(self.source, "2026-12-11.jsonl", blob)
         previous = b"keep-previous\n"
-        dest = self._write(self.repo, os.path.join("records", "events", "2026-12-11.jsonl"), previous)
+        dest = self._write(self.repo, os.path.join("events", "2026-12-11.jsonl"), previous)
         code, err = self._run()
         self.assertEqual(code, 0)
         self.assertEqual(err, "")
@@ -263,19 +273,19 @@ class PublishClosed(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(err, "")
         self.assertFalse(os.path.exists(self._dest(TODAY.isoformat() + ".jsonl")))
-        self.assertFalse(os.path.exists(os.path.join(self.repo, "records", "events", "archive")))
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "events", "archive")))
         with open(self._dest("2026-12-11.jsonl"), "rb") as handle:
             self.assertEqual(handle.read(), blob)
         verifies = [item for item in seen if item[0][-1:] == ["verify"]]
         self.assertEqual(len(verifies), 1)
-        self.assertEqual(verifies[0][1], os.path.join(self.repo, "records"))
+        self.assertEqual(verifies[0][1], self.repo)
         self.assertNotEqual(verifies[0][1], self.source)
         adds = [call for call in self.git.calls if call[0] == "add"]
-        self.assertEqual(adds, [["add", "--", "records/events/2026-12-11.jsonl"]])
+        self.assertEqual(adds, [["add", "--", "events/2026-12-11.jsonl"]])
         commits = [call for call in self.git.calls if call[0] == "commit"]
         self.assertEqual(len(commits), 1)
         self.assertEqual(commits[0][commits[0].index("-m") + 1], "Publish closed event day 2026-12-11.")
-        self.assertEqual(commits[0][-1], "records/events/2026-12-11.jsonl")
+        self.assertEqual(commits[0][-1], "events/2026-12-11.jsonl")
         pushes = [call for call in self.git.calls if call[0] == "push"]
         self.assertEqual(pushes, [["push", "origin", "main"]])
         for call in self.git.calls:
@@ -289,7 +299,7 @@ class PublishClosed(unittest.TestCase):
         shown = self._git(
             "-C", self.repo, "show", "--name-only", "--pretty=format:", "HEAD",
         ).stdout.splitlines()
-        self.assertEqual([line for line in shown if line], ["records/events/2026-12-11.jsonl"])
+        self.assertEqual([line for line in shown if line], ["events/2026-12-11.jsonl"])
         self.assertNotEqual(self._head(), self.head)
 
     def test_several_closed_days_are_added_oldest_first(self):
@@ -303,15 +313,15 @@ class PublishClosed(unittest.TestCase):
         adds = [call for call in self.git.calls if call[0] == "add"]
         self.assertEqual(adds, [[
             "add", "--",
-            "records/events/2026-12-10.jsonl",
-            "records/events/2026-12-11.jsonl",
+            "events/2026-12-10.jsonl",
+            "events/2026-12-11.jsonl",
         ]])
         shown = self._git(
             "-C", self.repo, "show", "--name-only", "--pretty=format:", "HEAD",
         ).stdout.splitlines()
         self.assertEqual(
             [line for line in shown if line],
-            ["records/events/2026-12-10.jsonl", "records/events/2026-12-11.jsonl"],
+            ["events/2026-12-10.jsonl", "events/2026-12-11.jsonl"],
         )
 
     def test_rejected_push_is_retried_once_and_never_forced(self):
@@ -338,6 +348,157 @@ class PublishClosed(unittest.TestCase):
         pushes = [call for call in self.git.calls if call[0] == "push"]
         self.assertEqual(len(pushes), 2)
         self.assertTrue(all(call == ["push", "origin", "main"] for call in pushes))
+
+    def test_empty_night_does_not_call_private_check(self):
+        seen = []
+
+        def check(repo):
+            seen.append(repo)
+            return False
+
+        code, err = self._run(private_check=check)
+        self.assertEqual(code, 0)
+        self.assertEqual(err, "")
+        self.assertEqual(seen, [])
+        self.assertEqual(self._actions(), [])
+        self.assertEqual(self._head(), self.head)
+
+    def test_false_private_check_leaves_head_unchanged(self):
+        _row, blob = self._event("2026-12-11", GENESIS)
+        self._write(self.source, "2026-12-11.jsonl", blob)
+        previous = b"keep-previous\n"
+        dest = self._write(self.repo, os.path.join("events", "2026-12-11.jsonl"), previous)
+        seen = []
+
+        def check(repo):
+            seen.append(repo)
+            return False
+
+        code, err = self._run(private_check=check)
+        self.assertNotEqual(code, 0)
+        self.assertEqual(err.splitlines(), ["publish: target is not private"])
+        self.assertEqual(seen, [self.repo])
+        self.assertEqual(self._actions(), [])
+        self.assertEqual(self._head(), self.head)
+        with open(dest, "rb") as handle:
+            self.assertEqual(handle.read(), previous)
+
+    def test_raising_private_check_leaves_head_unchanged(self):
+        _row, blob = self._event("2026-12-11", GENESIS)
+        self._write(self.source, "2026-12-11.jsonl", blob)
+
+        def check(repo):
+            raise RuntimeError("gh token ghp_should_not_leak")
+
+        code, err = self._run(private_check=check)
+        self.assertNotEqual(code, 0)
+        self.assertEqual(err.splitlines(), ["publish: target is not private"])
+        self.assertNotIn("ghp_", err)
+        self.assertNotIn("Traceback", err)
+        self.assertFalse(os.path.exists(self._dest("2026-12-11.jsonl")))
+        self.assertEqual(self._actions(), [])
+        self.assertEqual(self._head(), self.head)
+
+    def test_private_check_false_before_push_performs_no_push(self):
+        _row, blob = self._event("2026-12-11", GENESIS)
+        self._write(self.source, "2026-12-11.jsonl", blob)
+        seen = []
+
+        def check(repo):
+            seen.append(repo)
+            return len(seen) == 1
+
+        code, err = self._run(private_check=check)
+        self.assertNotEqual(code, 0)
+        self.assertEqual(err.splitlines(), ["publish: target is not private"])
+        self.assertEqual([call for call in self.git.calls if call[0] == "push"], [])
+        self.assertEqual(
+            [call[0] for call in self.git.calls if call[0] in ("fetch", "rebase", "push")],
+            ["fetch", "rebase"],
+        )
+        self.assertEqual(
+            [call for call in self.git.calls if call[0] == "add"],
+            [["add", "--", "events/2026-12-11.jsonl"]],
+        )
+        self.assertEqual(len([call for call in self.git.calls if call[0] == "commit"]), 1)
+        for call in self.git.calls:
+            self.assertNotIn("--force", call)
+            self.assertNotIn("-f", call)
+            self.assertNotIn("--force-with-lease", call)
+        self.assertNotEqual(self._head(), self.head)
+
+    def test_private_check_false_before_retry_does_not_push(self):
+        _row, blob = self._event("2026-12-11", GENESIS)
+        self._write(self.source, "2026-12-11.jsonl", blob)
+        self.git.push_fails_left = 1
+        seen = []
+
+        def check(repo):
+            seen.append(repo)
+            return len(seen) < 3
+
+        code, err = self._run(private_check=check)
+        self.assertNotEqual(code, 0)
+        self.assertEqual(err.splitlines(), ["publish: target is not private"])
+        self.assertEqual(
+            [call for call in self.git.calls if call[0] == "push"],
+            [["push", "origin", "main"]],
+        )
+        self.assertEqual(
+            [call[0] for call in self.git.calls if call[0] in ("fetch", "rebase", "push")],
+            ["fetch", "rebase", "push", "fetch", "rebase"],
+        )
+        for call in self.git.calls:
+            self.assertNotIn("--force", call)
+            self.assertNotIn("--force-with-lease", call)
+
+    def test_origin_is_private_accepts_three_forms_and_exact_true(self):
+        forms = [
+            "git@github.com:gitrealbud/workflow-records.git",
+            "ssh://git@github.com/gitrealbud/workflow-records.git",
+            "https://github.com/gitrealbud/workflow-records.git",
+        ]
+
+        def run(url, stdout, code=0, missing=False, git_code=0):
+            seen = []
+
+            def fake_run(cmd, *args, **kwargs):
+                seen.append(list(cmd))
+                if cmd[0] == "gh" and missing:
+                    raise FileNotFoundError("gh")
+                if cmd[0] == "git":
+                    return subprocess.CompletedProcess(cmd, git_code, url + "\n", "")
+                return subprocess.CompletedProcess(cmd, code, stdout, "token ghp_secret body")
+
+            err = io.StringIO()
+            out = io.StringIO()
+            with mock.patch("publish_events.subprocess.run", fake_run):
+                with contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
+                    found = P.origin_is_private(self.repo)
+            self.assertEqual(err.getvalue(), "")
+            self.assertEqual(out.getvalue(), "")
+            self.assertNotIn("ghp_", err.getvalue() + out.getvalue())
+            return found, seen
+
+        for url in forms:
+            found, seen = run(url, "true\n")
+            self.assertTrue(found)
+            gh = [call for call in seen if call[0] == "gh"]
+            self.assertEqual(gh, [[
+                "gh", "api", "repos/gitrealbud/workflow-records", "--jq", ".private",
+            ]])
+        self.assertTrue(run("git@github.com:Owner/Repo.git", "true")[0])
+        self.assertFalse(run(forms[0], "false\n")[0])
+        self.assertFalse(run(forms[0], "True\n")[0])
+        self.assertFalse(run(forms[0], "true\nfalse")[0])
+        self.assertFalse(run(forms[0], " true extra ")[0])
+        self.assertFalse(run(forms[0], "true\n", code=1)[0])
+        self.assertFalse(run(forms[0], "true\n", missing=True)[0])
+        self.assertFalse(run(forms[0], "true\n", git_code=1)[0])
+        self.assertFalse(run("https://gitlab.com/o/r.git", "true\n")[0])
+        self.assertFalse(run("git@github.com:o/r", "true\n")[0])
+        self.assertFalse(run("https://github.com/o/r.git/", "true\n")[0])
+        self.assertFalse(run("ssh://git@github.com/o/r", "true\n")[0])
 
 
 def dispatcher_redact(text):

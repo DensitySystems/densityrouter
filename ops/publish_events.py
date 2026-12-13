@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Copy closed UTC event days into records/events and publish them on main.
+"""Copy closed UTC event days into events/ and publish them on main.
 
 Reads YYYY-MM-DD.jsonl from the ledger directory. The open UTC day and
 events/archive gzip files stay put. Verifies the destination copy with
-events.py before any commit. A night with nothing new commits nothing.
+events.py before any commit. Refuses a target that is not a private GitHub
+repo. A night with nothing new commits nothing.
 """
 
 from __future__ import annotations
@@ -27,6 +28,10 @@ import dispatcher
 DEFAULT_SOURCE = "/var/home/densify/agentic/projects/densityrouter-ws0/state/events"
 DEFAULT_REPO = "/var/home/densify/agentic/projects/densityrouter-ws0"
 _DAY = re.compile(r"^(\d{4}-\d{2}-\d{2})\.jsonl$")
+_GITHUB_ORIGIN = re.compile(
+    r"^(?:git@github\.com:|ssh://git@github\.com/|https://github\.com/)"
+    r"([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)\.git$"
+)
 # Hash, prev, packet_sha12, and a hex commit are not secrets.
 # A password or api-key assignment is, even when redact_text would not hit.
 _HASH_FIELDS = {"hash", "prev", "packet_sha12", "commit"}
@@ -122,9 +127,10 @@ def _place(path, data):
         raise
 
 
-def _verify(records):
+def _verify(repo):
+    """events.py reads <DISPATCH_STATE>/events. Point it at the target repo, not the live source."""
     env = os.environ.copy()
-    env["DISPATCH_STATE"] = records
+    env["DISPATCH_STATE"] = repo
     env.setdefault("DENSITYROUTER_CONFIG", os.path.join(ROOT, "densityrouter.config.example"))
     proc = subprocess.run(
         [sys.executable, os.path.join(ROOT, "events.py"), "verify"],
@@ -159,12 +165,62 @@ def _message(rels):
 
 def _rel_event(repo, dest):
     rel = os.path.relpath(dest, repo)
-    prefix = "records" + os.sep + "events" + os.sep
+    prefix = "events" + os.sep
     if rel.startswith("..") or os.path.isabs(rel) or not rel.startswith(prefix):
         return None
     if os.sep in rel[len(prefix):]:
         return None
     return rel.replace(os.sep, "/")
+
+
+def _github_slug(url):
+    match = _GITHUB_ORIGIN.match(url)
+    if match is None:
+        return None
+    return match.group(1) + "/" + match.group(2)
+
+
+def origin_is_private(repo):
+    """True only when origin is a GitHub repo and gh prints the word true.
+
+    Missing gh, a nonzero status, or any other stdout is not private.
+    Stdout and stderr are not logged.
+    """
+    proc = _git(repo, ["remote", "get-url", "origin"])
+    if proc.returncode != 0:
+        return False
+    slug = _github_slug(proc.stdout.strip())
+    if slug is None:
+        return False
+    try:
+        api = subprocess.run(
+            ["gh", "api", "repos/" + slug, "--jq", ".private"],
+            capture_output=True,
+            text=True,
+        )
+    except OSError:
+        return False
+    if api.returncode != 0:
+        return False
+    return api.stdout.strip() == "true"
+
+
+def _accept_private(repo, private_check):
+    try:
+        return private_check(repo) is True
+    except Exception:
+        return False
+
+
+def _restore_written(written):
+    for dest, previous in reversed(written):
+        try:
+            _undo(dest, previous)
+        except OSError:
+            print("publish: restore failed", file=sys.stderr)
+            return 1
+    print("publish: target is not private", file=sys.stderr)
+    return 1
 
 
 def _on_main(repo, git):
@@ -185,14 +241,20 @@ def _fetch_rebase(repo, git):
     return True
 
 
-def _push_main(repo, git):
+def _push_main(repo, git, private_check):
     """Fetch and rebase, push origin main, and retry that sequence once. Never force."""
     if not _fetch_rebase(repo, git):
+        return 1
+    if not _accept_private(repo, private_check):
+        print("publish: target is not private", file=sys.stderr)
         return 1
     pushed = git(repo, ["push", "origin", "main"])
     if pushed.returncode == 0:
         return 0
     if not _fetch_rebase(repo, git):
+        return 1
+    if not _accept_private(repo, private_check):
+        print("publish: target is not private", file=sys.stderr)
         return 1
     pushed = git(repo, ["push", "origin", "main"])
     if pushed.returncode != 0:
@@ -201,7 +263,7 @@ def _push_main(repo, git):
     return 0
 
 
-def _publish_git(repo, rels, git):
+def _publish_git(repo, rels, git, private_check):
     if not _on_main(repo, git):
         print("publish: not on main", file=sys.stderr)
         return 1
@@ -213,7 +275,7 @@ def _publish_git(repo, rels, git):
     if committed.returncode != 0:
         print("publish: commit failed", file=sys.stderr)
         return committed.returncode or 1
-    return _push_main(repo, git)
+    return _push_main(repo, git, private_check)
 
 
 def _closed_names(source, today):
@@ -237,7 +299,7 @@ def _undo(dest, previous):
     _place(dest, previous)
 
 
-def publish_closed(source, repo, today=None, git_run=None):
+def publish_closed(source, repo, today=None, git_run=None, private_check=None):
     """Copy closed days oldest first. Return 0 when there is nothing to push."""
     if today is None:
         today = datetime.now(timezone.utc).date()
@@ -245,12 +307,13 @@ def publish_closed(source, repo, today=None, git_run=None):
         today = today.astimezone(timezone.utc).date()
     source = os.path.abspath(source)
     repo = os.path.abspath(repo)
-    records = os.path.join(repo, "records")
-    events = os.path.join(records, "events")
+    events = os.path.join(repo, "events")
     if not os.path.isdir(source):
         return 0
     git = git_run or _git
+    check = origin_is_private if private_check is None else private_check
     copied = []
+    written = []
     for _day, name, src in _closed_names(source, today):
         try:
             data = _read(src)
@@ -275,12 +338,13 @@ def publish_closed(source, repo, today=None, git_run=None):
         except OSError:
             print("publish: write failed", file=sys.stderr)
             return 1
-        if _verify(records):
+        if _verify(repo):
             rel = _rel_event(repo, dest)
             if rel is None:
-                print("publish: day file is outside records/events", file=sys.stderr)
+                print("publish: day file is outside events", file=sys.stderr)
                 return 1
             copied.append(rel)
+            written.append((dest, previous))
             continue
         try:
             _undo(dest, previous)
@@ -289,7 +353,9 @@ def publish_closed(source, repo, today=None, git_run=None):
             return 1
     if not copied:
         return 0
-    return _publish_git(repo, copied, git)
+    if not _accept_private(repo, check):
+        return _restore_written(written)
+    return _publish_git(repo, copied, git, check)
 
 
 def main(argv=None):

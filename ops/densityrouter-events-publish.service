@@ -6,6 +6,10 @@ Type=oneshot
 WorkingDirectory=/var/home/densify/agentic/projects/densityrouter-ws0
 Environment=DENSITYROUTER_CONFIG=/var/home/densify/agentic/projects/densityrouter-ws0/densityrouter.config.example
 Environment=DENSITYROUTER_EVENTS_SOURCE=/var/home/densify/agentic/projects/densityrouter-ws0/state/events
-Environment=DENSITYROUTER_EVENTS_REPO=/var/home/densify/agentic/projects/densityrouter-ws0
+Environment=DENSITYROUTER_EVENTS_REPO=/var/home/densify/agentic/projects/workflow-records
+Environment=GIT_AUTHOR_NAME=densify
+Environment=GIT_AUTHOR_EMAIL=densify@workstation-01.srv.densitylabs.internal
+Environment=GIT_COMMITTER_NAME=densify
+Environment=GIT_COMMITTER_EMAIL=densify@workstation-01.srv.densitylabs.internal
 Environment=DISPATCH_STATE=/var/home/densify/agentic/projects/densityrouter-ws0/state
 ExecStart=/usr/bin/python3 /var/home/densify/agentic/projects/densityrouter-ws0/ops/publish_events.py
