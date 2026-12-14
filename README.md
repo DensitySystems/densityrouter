@@ -102,6 +102,18 @@ scripts/panel-core-a-tunnel.sh off
 
 A login goes back on before the panel is ever exposed beyond the home network.
 
+## Permissions
+
+Permission sets are `permissions.json`, kept beside `densityrouter.config`. Keys for those sets are `DENSITYROUTER_KEY_<SET>` lines in `.env` in that same directory. Copy the examples and restrict the key file:
+
+```bash
+cp permissions.example.json permissions.json
+cp .env.example .env
+chmod 0600 .env
+```
+
+Generate each value locally. The command is in `.env.example`. Pass the value as `DENSITYROUTER_KEY` to `resolve`. No key uses the built-in `local` set: `dispatch.dry`, `ledger.read`, and `status.read` only. `.env` must be mode `0600`. Do not commit `.env` or `permissions.json`.
+
 ## Where to read next
 
 `USAGE.md` is the operator reference: gates, effort, zones, and the environment variables. `docs/TERMINOLOGY.md` is the word list. `docs/leaves/` is an older review snapshot. When a leaf disagrees with this page or with `USAGE.md`, follow this page and `USAGE.md`.

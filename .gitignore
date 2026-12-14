@@ -4,3 +4,6 @@ state/
 *.bak*
 # real config: never commit
 densityrouter.config
+# permission sets and keys: never commit
+.env
+permissions.json

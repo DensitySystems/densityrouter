@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "sets": {
+    "operator": {
+      "actor": "jonathan",
+      "actions": [
+        "dispatch.dry",
+        "dispatch.live",
+        "relay",
+        "events.emit",
+        "ledger.read",
+        "status.read",
+        "wake",
+        "kill"
+      ],
+      "harnesses": ["grok-build", "cursor", "agy-gemini", "grokbot", "claude-code"],
+      "repos": ["DensitySystems/densityrouter", "DensitySystems/densitylabs"],
+      "task_types": [],
+      "live": true
+    },
+    "duet": {
+      "actor": "duet",
+      "actions": ["status.read", "ledger.read", "wake", "kill", "relay", "dispatch.dry"],
+      "harnesses": [],
+      "repos": ["DensitySystems/densityrouter", "DensitySystems/densitylabs"],
+      "task_types": [],
+      "live": false
+    },
+    "grokbot": {
+      "actor": "grokbot",
+      "actions": ["dispatch.dry", "dispatch.live", "ledger.read", "status.read"],
+      "harnesses": ["grok-build"],
+      "repos": ["DensitySystems/densityrouter", "DensitySystems/densitylabs"],
+      "task_types": ["browser", "research", "refactor"],
+      "live": true
+    },
+    "grok-build": {
+      "actor": "grok-build",
+      "actions": ["events.emit", "ledger.read", "status.read"],
+      "harnesses": [],
+      "repos": [],
+      "task_types": [],
+      "live": false
+    },
+    "cursor": {
+      "actor": "cursor",
+      "actions": ["events.emit", "ledger.read", "status.read"],
+      "harnesses": [],
+      "repos": [],
+      "task_types": [],
+      "live": false
+    },
+    "claude-code": {
+      "actor": "claude-code",
+      "actions": ["events.emit", "ledger.read", "status.read"],
+      "harnesses": [],
+      "repos": [],
+      "task_types": [],
+      "live": false
+    },
+    "local": {
+      "actor": null,
+      "actions": ["dispatch.dry", "ledger.read", "status.read"],
+      "harnesses": [],
+      "repos": ["DensitySystems/densityrouter", "DensitySystems/densitylabs"],
+      "task_types": [],
+      "live": false
+    }
+  },
+  "account_centre": {}
+}
