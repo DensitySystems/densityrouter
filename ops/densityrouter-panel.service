@@ -1,0 +1,14 @@
+[Unit]
+Description=Densityrouter local panel
+
+[Service]
+Type=simple
+WorkingDirectory=/var/home/densify/agentic/projects/densityrouter-ws0
+Environment=DENSITYROUTER_CONFIG=/var/home/densify/agentic/projects/densityrouter-ws0/densityrouter.config.example
+Environment=DISPATCH_STATE=/var/home/densify/agentic/projects/densityrouter-ws0/state
+ExecStart=/usr/bin/python3 /var/home/densify/agentic/projects/densityrouter-ws0/panel.py
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

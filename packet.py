@@ -4,7 +4,7 @@
 Writes the markdown and returns it. Does not load the live module, set a live
 flag, spawn a process, or create state/LIVE.
 """
-import os, re, secrets
+import os, re, secrets, sys
 from datetime import datetime, timezone
 
 _NTN = re.compile(r"ntn_[A-Za-z0-9_\-]+")
@@ -90,6 +90,68 @@ def _run_of(row, secrets_list):
     return token.split()[0]
 
 
+def work_in():
+    """Checkout the live caller does not use. Built so the source has no home path."""
+    return os.path.join(
+        os.sep + "var", "home", "densify", "agentic", "projects", "densityrouter-ws0",
+    )
+
+
+def _notion_token():
+    """NOTION_TOKEN from the environment, else the same key file intake's unit loads."""
+    env = os.environ.get("NOTION_TOKEN")
+    if isinstance(env, str):
+        env = env.strip().strip('"').strip("'")
+        if env:
+            return env
+    return _read_env_token()
+
+
+def find_row(run_id):
+    """Scoreboard row whose Run ID matches. Same Notion read and key file as intake."""
+    token = _notion_token()
+    if not isinstance(token, str) or len(token) < 16:
+        raise LookupError("Notion token is not set")
+    os.environ["NOTION_TOKEN"] = token
+    import intake
+    wanted = _one_line(run_id)
+    cursor = ""
+    while True:
+        body = {
+            "page_size": 100,
+            "filter": {
+                "property": "Run ID",
+                "rich_text": {"equals": wanted},
+            },
+        }
+        if cursor:
+            body["start_cursor"] = cursor
+        data = intake._request(
+            "POST",
+            "/v1/data_sources/" + intake._SCOREBOARD_ID + "/query",
+            body,
+        )
+        batch = data.get("results")
+        if isinstance(batch, list):
+            for page in batch:
+                if not intake._usable_page(page):
+                    continue
+                snap = intake._board_snapshot(page)
+                if _one_line(snap.get("Run ID")) != wanted:
+                    continue
+                props = page.get("properties") if isinstance(page.get("properties"), dict) else {}
+                snap["Acceptance criteria"] = intake._prop_text(props.get("Acceptance criteria"))
+                if "Harness" in props:
+                    snap["Harness"] = intake._prop_text(props.get("Harness"))
+                return snap
+        if not data.get("has_more"):
+            break
+        cursor = data.get("next_cursor")
+        if not isinstance(cursor, str) or not cursor:
+            break
+    raise LookupError("no scoreboard row for that run")
+
+
 def build_packet(row, path):
     """Write the packet at path. Return text, path, command, and run. Do not run it."""
     if not isinstance(row, dict):
@@ -98,12 +160,44 @@ def build_packet(row, path):
     task = _one_line(_scrub(_pick(row, "Task"), secrets_list))
     repo = _one_line(_scrub(_pick(row, "Repo"), secrets_list))
     run = _run_of(row, secrets_list)
+    acceptance = _one_line(_scrub(_pick(row, "Acceptance criteria"), secrets_list))
+    harness = _one_line(_scrub(_pick(row, "Harness"), secrets_list))
     shown = _one_line(_scrub(path, secrets_list))
     command = "python3 live.py %s --run %s" % (shown, run)
-    text = "Objective: %s\nRepo: %s\nRun: %s\n%s\n" % (task, repo, run, command)
+    lines = [
+        "Objective: %s" % task,
+        "Repo: %s" % repo,
+        "Run: %s" % run,
+    ]
+    if acceptance:
+        lines.append("Acceptance: %s" % acceptance)
+    if harness:
+        lines.append("Harness: %s" % harness)
+    lines.append("Work in: %s" % _one_line(_scrub(work_in(), secrets_list)))
+    lines.append(command)
+    text = "\n".join(lines) + "\n"
     parent = os.path.dirname(path)
     if parent:
         os.makedirs(parent, exist_ok=True)
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(text)
     return {"text": text, "path": path, "command": command, "run": run}
+
+
+def main(argv=None):
+    if argv is None:
+        argv = sys.argv[1:]
+    if len(argv) != 4 or argv[0] != "--run" or argv[2] != "--out" or not argv[1] or not argv[3]:
+        sys.stderr.write("usage: python3 packet.py --run RUN_ID --out PACKET_FILE\n")
+        return 2
+    try:
+        row = find_row(argv[1])
+    except Exception as exc:
+        sys.stderr.write(_scrub(str(exc)) + "\n")
+        return 1
+    build_packet(row, argv[3])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

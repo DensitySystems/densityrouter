@@ -53,7 +53,8 @@ class PacketBuild(unittest.TestCase):
         self.assertEqual(out["run"], "run-syn-1")
         self.assertEqual(out["path"], self.path)
         self.assertEqual(out["command"], "python3 live.py %s --run run-syn-1" % self.path)
-        self.assertEqual(out["text"], "Objective: Sketch the packet writer\nRepo: DensitySystems/densityrouter\nRun: run-syn-1\n%s\n" % out["command"])
+        work = packet.work_in()
+        self.assertEqual(out["text"], "Objective: Sketch the packet writer\nRepo: DensitySystems/densityrouter\nRun: run-syn-1\nWork in: %s\n%s\n" % (work, out["command"]))
         self.assertEqual(D.packet_run(out["text"]), "run-syn-1")
         self.assertEqual(D.packet_run(saved), out["run"])
         self.assertNotEqual(D.packet_run(out["text"]), "other-token")
@@ -97,6 +98,39 @@ class PacketBuild(unittest.TestCase):
         self.assertIn("Objective:", out["text"])
         self.assertEqual(out["run"], "run-clean")
         self.assertEqual(D.packet_run(out["text"]), "run-clean")
+
+
+    def test_cli_fake_row_writes_acceptance_work_in_and_no_key(self):
+        packet._read_env_token = lambda path=None: FILE_SECRET
+        row = _row(**{
+            "Run ID": "run-fake-1",
+            "Task": "ship %s now" % FAKE,
+            "Acceptance criteria": "the line is present %s" % FILE_SECRET,
+            "Harness": "grok-build",
+        })
+        original = getattr(packet, "find_row")
+        def fake_find(run_id):
+            self.assertEqual(run_id, "run-fake-1")
+            return row
+        packet.find_row = fake_find
+        dest = os.path.join(self.tmp, "PACKET-FAKE.md")
+        try:
+            rc = packet.main(["--run", "run-fake-1", "--out", dest])
+        finally:
+            packet.find_row = original
+        self.assertEqual(rc, 0)
+        with open(dest, encoding="utf-8") as handle:
+            saved = handle.read()
+        self.assertIn("Objective: ship now", saved)
+        self.assertIn("Acceptance: the line is present", saved)
+        self.assertIn("Harness: grok-build", saved)
+        self.assertIn("Work in: %s" % packet.work_in(), saved)
+        self.assertIn("Run: run-fake-1", saved)
+        self.assertEqual(D.packet_run(saved), "run-fake-1")
+        self.assertNotIn(FAKE, saved)
+        self.assertNotIn("ntn_", saved)
+        self.assertNotIn(FILE_SECRET, saved)
+        self.assertNotIn("super-secret-value", saved)
 
 
 if __name__ == "__main__":

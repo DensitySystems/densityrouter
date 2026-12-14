@@ -48,7 +48,7 @@
     "-p",
     "{prompt}"
    ],
-   "timeout_s": null,
+   "timeout_s": 600,
    "async": false,
    "pool": "grok-build",
    "usage": {
