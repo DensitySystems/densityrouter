@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Permission sets and the key check. Stdlib only. Not wired into the router.
 
-resolve with no key returns the local set and does not open .env. A .env whose
-mode is not 0600 is Denied with a code other than 401. An unknown key is
-Denied(401). auth.mode "account-centre" is left for Router perms 4.
+resolve with no key returns the local set and does not open .env or the network.
+auth.mode env reads a 0600 .env. An unknown key is Denied(401). A .env whose
+mode is not 0600 is Denied with a code other than 401. auth.mode account-centre
+posts the key's sha256 to auth.verify_url and never reads that .env.
 """
-import hashlib, hmac, json, os
+import hashlib, hmac, json, os, re, time, urllib.error, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG_ENV = "DENSITYROUTER_CONFIG"
@@ -25,6 +26,11 @@ _FORBIDDEN = {"", "*", "all"}
 _TOP_FIELDS = {"version", "sets", "account_centre"}
 _SET_FIELDS = {"actor", "actions", "harnesses", "repos", "task_types", "live"}
 _REPOS = ("DensitySystems/densityrouter", "DensitySystems/densitylabs")
+_KEY_ID_RE = re.compile(r"^ask_[0-9a-f]{32}$")
+_CACHE_TTL = 60.0
+_VERIFY_TIMEOUT = 5
+_TOKEN_NAME = "ANVIL_INTERNAL_VERIFY_TOKEN"
+_verify_cache = {}
 
 
 class PermissionsError(ValueError):
@@ -144,7 +150,7 @@ def _validate(doc):
     if type(version) is not int or version != 1:
         _fail("version")
     centre = doc.get("account_centre", None)
-    if "account_centre" not in doc or type(centre) is not dict or len(centre) != 0:
+    if "account_centre" not in doc or type(centre) is not dict:
         _fail("account_centre")
     sets = doc.get("sets")
     if type(sets) is not dict:
@@ -180,7 +186,7 @@ def _validate(doc):
             "task_types": _string_list(body["task_types"]),
             "live": live,
         }
-    return {"version": 1, "sets": normalized, "account_centre": {}}
+    return {"version": 1, "sets": normalized, "account_centre": _account_map(centre, normalized)}
 
 
 def load_sets(path=None):
@@ -210,11 +216,23 @@ def _local_body(doc):
     return _builtin_doc()["sets"]["local"]
 
 
-def _auth_mode():
-    """auth.mode from the config file. Missing auth or mode defaults to env."""
+def _account_map(centre, sets):
+    """ask_<32 lowercase hex> to an existing set name. Any other shape is a load error."""
+    mapped = {}
+    for key, value in centre.items():
+        if type(key) is not str or _KEY_ID_RE.fullmatch(key) is None:
+            _fail("account_centre")
+        if type(value) is not str or value not in sets:
+            _fail("account_centre")
+        mapped[key] = value
+    return mapped
+
+
+def _auth_block():
+    """auth.mode and auth.verify_url. Missing auth or mode defaults to env."""
     path = _config_file()
     if path is None:
-        return "env"
+        return {"mode": "env", "verify_url": ""}
     try:
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
@@ -224,15 +242,25 @@ def _auth_mode():
         _fail("config")
     auth = data.get("auth")
     if auth is None:
-        return "env"
+        return {"mode": "env", "verify_url": ""}
     if type(auth) is not dict:
         _fail("auth.mode")
     mode = auth.get("mode", "env")
     if mode is None or mode == "":
-        return "env"
+        mode = "env"
     if type(mode) is not str:
         _fail("auth.mode")
-    return mode
+    url = auth.get("verify_url", "")
+    if url is None:
+        url = ""
+    if type(url) is not str:
+        _fail("auth.verify_url")
+    return {"mode": mode, "verify_url": url.strip()}
+
+
+def _auth_mode():
+    """auth.mode from the config file. Missing auth or mode defaults to env."""
+    return _auth_block()["mode"]
 
 
 def _parse_env(text):
@@ -280,22 +308,157 @@ def _resolve_env(key, doc):
     return Principal(matched, body, keyed=True)
 
 
-def resolve(key=None):
-    """Return a Principal, or Denied. No key skips .env and returns set local.
+def _named_value(text, wanted):
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].strip()
+        if "=" not in line:
+            continue
+        name, value = line.split("=", 1)
+        if name.strip() != wanted:
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+        return value
+    return None
 
-    With a key, auth.mode selects the source. Only env is implemented.
+
+def _lab_token():
+    """ANVIL_INTERNAL_VERIFY_TOKEN from ~/.config/lab-mcp/env, only when it is mode 0600."""
+    path = os.path.expanduser("~/.config/lab-mcp/env")
+    if not os.path.isfile(path):
+        return None
+    try:
+        mode = os.stat(path).st_mode & 0o777
+    except OSError:
+        return None
+    if mode != 0o600:
+        return None
+    try:
+        with open(path, encoding="utf-8-sig") as fh:
+            text = fh.read()
+    except OSError:
+        return None
+    value = _named_value(text, _TOKEN_NAME)
+    if type(value) is not str or len(value) < 32:
+        return None
+    return value
+
+
+def _runtime_token():
+    """Process env when it is already set and long enough. Otherwise the 0600 lab file."""
+    raw = os.environ.get(_TOKEN_NAME)
+    if type(raw) is str and len(raw.strip()) >= 32:
+        return raw.strip()
+    return _lab_token()
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
+
+
+def _post_verify(url, token, digest):
+    """POST the hash. Returns (status, body) or (None, b'') when verify cannot be reached."""
+    payload = {"keyHash": digest, "service": "router"}
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=data, method="POST")
+    req.add_header("Authorization", "Bearer " + token)
+    req.add_header("Content-Type", "application/json")
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        resp = opener.open(req, timeout=_VERIFY_TIMEOUT)
+    except urllib.error.HTTPError as exc:
+        try:
+            raw = exc.read(8192)
+        except Exception:
+            raw = b""
+        finally:
+            exc.close()
+        return exc.code, raw
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return None, b""
+    if resp is None:
+        return 302, b""
+    try:
+        return resp.status, resp.read(8192)
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return None, b""
+    finally:
+        resp.close()
+
+
+def _from_verify(status, raw, doc):
+    if status is None or status == 429 or status >= 500 or (status >= 300 and status < 400):
+        return Denied(503, "verify_unavailable")
+    if status == 401:
+        return Denied(401, "unauthorized")
+    if status != 200:
+        if status == 403:
+            return Denied(403, "scope")
+        return Denied(503, "verify_unavailable")
+    try:
+        body = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError):
+        return Denied(503, "verify_unavailable")
+    if type(body) is not dict or body.get("valid") is not True:
+        return Denied(401, "unauthorized")
+    services = body.get("services")
+    if type(services) is not list or "router" not in services:
+        return Denied(403, "scope")
+    key_obj = body.get("key")
+    key_id = key_obj.get("id") if type(key_obj) is dict else None
+    if type(key_id) is not str:
+        return Denied(403, "unmapped")
+    set_name = doc["account_centre"].get(key_id)
+    found = doc["sets"].get(set_name) if type(set_name) is str else None
+    if found is None:
+        return Denied(403, "unmapped")
+    return Principal(set_name, found, keyed=True)
+
+
+def _account_centre_fetch(digest, doc, settings):
+    url = settings["verify_url"]
+    if not url:
+        return Denied(503, "verify_unavailable")
+    token = _runtime_token()
+    if not token:
+        return Denied(503, "verify_unavailable")
+    status, raw = _post_verify(url, token, digest)
+    return _from_verify(status, raw, doc)
+
+
+def _resolve_account_centre(key, doc, settings):
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
+    now = time.monotonic()
+    hit = _verify_cache.get(digest)
+    if hit is not None and now - hit[0] < _CACHE_TTL:
+        return hit[1]
+    result = _account_centre_fetch(digest, doc, settings)
+    _verify_cache[digest] = (time.monotonic(), result)
+    return result
+
+
+def resolve(key=None):
+    """Return a Principal, or Denied. No key skips .env and the network and returns set local.
+
+    With a key, auth.mode selects the source. account-centre never falls back to .env.
     """
     if key is None or key == "":
         return Principal("local", _local_body(load_sets()), keyed=False)
     if type(key) is not str:
         return Denied(401, "unknown_key")
     doc = load_sets()
-    mode = _auth_mode()
+    settings = _auth_block()
+    mode = settings["mode"]
     if mode == "env":
         return _resolve_env(key, doc)
     if mode == "account-centre":
-        # Router perms 4 implements this branch. Callers stay on resolve(key).
-        raise NotImplementedError("auth.mode account-centre is not implemented")
+        return _resolve_account_centre(key, doc, settings)
     _fail("auth.mode")
 
 

@@ -302,15 +302,35 @@ class PermsTests(unittest.TestCase):
         self.assertEqual(got.name, "cursor")
         self.assertTrue(got.keyed)
 
-    def test_account_centre_branch_unimplemented(self):
+    def test_account_centre_missing_url_ignores_env(self):
+        perms._verify_cache.clear()
         with open(self.config, "w", encoding="utf-8") as fh:
             json.dump({"auth": {"mode": "account-centre"}}, fh)
-        self._write_env("DENSITYROUTER_KEY_DUET=duet-test-key\n", 0o600)
+        secret = "duet-test-key"
+        self._write_env("DENSITYROUTER_KEY_DUET=%s\n" % secret, 0o600)
+        real_open = open
+
+        def guard(path, *args, **kwargs):
+            name = path if type(path) is str else ""
+            if name.endswith("/lab-mcp/env"):
+                raise AssertionError("opened lab env")
+            return real_open(path, *args, **kwargs)
+
         local = perms.resolve(None)
         self.assertEqual(local.name, "local")
         self.assertFalse(local.keyed)
-        with self.assertRaises(NotImplementedError):
-            perms.resolve("duet-test-key")
+        import builtins
+        builtins.open = guard
+        try:
+            got = perms.resolve(secret)
+        finally:
+            builtins.open = real_open
+        self.assertIsInstance(got, perms.Denied)
+        self.assertEqual(got.code, 503)
+        self.assertEqual(got.reason, "verify_unavailable")
+        self.assertNotIsInstance(got, perms.Principal)
+        text = "%s %s" % (got, repr(got))
+        self.assertNotIn(secret, text)
 
 
 if __name__ == "__main__":

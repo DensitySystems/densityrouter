@@ -236,5 +236,10 @@
  "ssh": {
   "_doc": "Used only by harnesses whose run_host.mode is ssh. bin: ssh client (name on PATH or absolute path).",
   "bin": "ssh"
+ },
+ "auth": {
+  "_doc": "mode env reads DENSITYROUTER_KEY_<SET> from a 0600 .env beside this file. mode account-centre posts a sha256 key hash to verify_url. Leave verify_url empty until that route is set. No bearer and no key belong here.",
+  "mode": "env",
+  "verify_url": ""
  }
 }
