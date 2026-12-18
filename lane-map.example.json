@@ -1,0 +1,44 @@
+{
+  "credit": "Federalist Patriot",
+  "backpressure_depth": 8,
+  "banned_terms": ["payment-send", "public-post"],
+  "workers": {
+    "grok-build": {"priority": 4, "concurrency": 1},
+    "cursor": {"priority": 2, "concurrency": 2},
+    "agy-gemini": {"priority": 2, "concurrency": 2},
+    "claude-code": {"priority": 2, "concurrency": 2},
+    "grokbot": {"priority": 1, "concurrency": 2}
+  },
+  "lanes": {
+    "lan": {"mode": "strict", "owner": "grok-build"},
+    "refactor": {"mode": "strict", "owner": "cursor"},
+    "code_edit": {
+      "mode": "shared",
+      "members": [
+        {"id": "grok-build", "fit": 0.9},
+        {"id": "cursor", "fit": 0.9},
+        {"id": "claude-code", "fit": 0.85},
+        {"id": "grokbot", "fit": 0.8},
+        {"id": "agy-gemini", "fit": 0.7}
+      ]
+    },
+    "research": {
+      "mode": "shared",
+      "members": [
+        {"id": "agy-gemini", "fit": 0.9},
+        {"id": "grok-build", "fit": 0.6},
+        {"id": "grokbot", "fit": 0.55},
+        {"id": "cursor", "fit": 0.5},
+        {"id": "claude-code", "fit": 0.4}
+      ]
+    },
+    "browser": {
+      "mode": "shared",
+      "members": [
+        {"id": "agy-gemini", "fit": 0.3},
+        {"id": "grok-build", "fit": 0.2},
+        {"id": "cursor", "fit": 0.1}
+      ]
+    }
+  }
+}

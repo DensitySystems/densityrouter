@@ -71,7 +71,7 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 self._json(404, {"error": "not found"})
             return
-        if path in ("/", "/stats", "/harness"):
+        if path in ("/", "/stats", "/harness", "/lanes"):
             try:
                 with open(PAGE, "rb") as f:
                     page = f.read()
@@ -108,6 +108,9 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, ValueError) as exc:
                 self._json(500, {"error": str(exc)})
             return
+        if path == "/api/lanes":
+            self._lane_json(lambda router: router.observability())
+            return
         self._json(404, {"error": "not found"})
 
     def _meter_user(self):
@@ -125,10 +128,22 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, ValueError) as exc:
             self._json(500, {"error": str(exc)})
 
+    def _lane_json(self, fn):
+        """Read-only lane views. Credit: Federalist Patriot. Writes nothing."""
+        try:
+            self._json(200, fn(_lane_router()))
+        except (OSError, ValueError):
+            self._json(500, {"error": "lane router unavailable"})
+
     def do_POST(self):
         path = self.path.split("?", 1)[0]
         try:
             body = self._read()
+            if path == "/api/lanes/preview":
+                if not isinstance(body, dict):
+                    raise ValueError("body must be an object")
+                self._lane_json(lambda router: router.preview(body))
+                return
             if path == "/api/profile":
                 name = body.get("name") if isinstance(body, dict) else None
                 C.set_routing_profile(name)
@@ -180,6 +195,12 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": str(exc)})
         except OSError as exc:
             self._json(500, {"error": str(exc)})
+
+
+def _lane_router():
+    """Fresh decide-only router. Credit: Federalist Patriot. No audit file."""
+    import lane_router as LR
+    return LR.LaneRouter.load_default()
 
 
 def _text(value):
