@@ -51,4 +51,9 @@ Ran 552 tests in 50.726s. OK.
 
 ## Git
 
-Local `main` only. Not pushed. Commit subject: `AGENT-81: stage the lab MCP tools in densityrouter`. Hash is filled in after that commit.
+Local `main` only. Not pushed. No feature branch.
+
+- `90343de` was already on this checkout (AGENT-50) before this lane. `origin/main` is still there.
+- `e413a4adb4394824425363e063db487751683cb9` is `AGENT-81: stage the lab MCP tools in densityrouter` (7 files).
+
+`git status -sb` after `e413a4a` was `## main...origin/main [ahead 2]`.
