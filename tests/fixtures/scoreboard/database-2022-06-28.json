@@ -1,0 +1,66 @@
+{
+  "object": "list",
+  "results": [
+    {
+      "object": "page",
+      "id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      "archived": false,
+      "last_edited_time": "2026-12-18T00:00:00.000Z",
+      "parent": {
+        "type": "database_id",
+        "database_id": "433764ad-af6c-81c3-8527-c150e882e451"
+      },
+      "properties": {
+        "ID": {
+          "type": "unique_id",
+          "unique_id": {"prefix": "AGENT", "number": 92}
+        },
+        "Task": {
+          "type": "title",
+          "title": [
+            {
+              "type": "text",
+              "text": {"content": "[Grok] Router MCP 7: same Scoreboard shape"}
+            }
+          ]
+        },
+        "Status": {
+          "type": "status",
+          "status": {"name": "Backlog"}
+        },
+        "Claimed by": {
+          "type": "rich_text",
+          "rich_text": [
+            {
+              "type": "text",
+              "plain_text": "fixture seat",
+              "text": {"content": "fixture seat"}
+            }
+          ]
+        },
+        "Last update": {
+          "type": "rich_text",
+          "rich_text": [
+            {
+              "type": "text",
+              "plain_text": "shape lock",
+              "text": {"content": "shape lock"}
+            }
+          ]
+        },
+        "Run ID": {
+          "type": "rich_text",
+          "rich_text": [
+            {
+              "type": "text",
+              "plain_text": "run-0123456789abcdef",
+              "text": {"content": "run-0123456789abcdef"}
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "has_more": false,
+  "next_cursor": null
+}

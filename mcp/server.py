@@ -457,9 +457,14 @@ def _plain(prop: dict) -> str:
 
 
 def _query_scoreboard(token: str) -> list[dict]:
+    """2022-06-28 database query. id, title, and status come from intake.scoreboard_shape.
+
+    The data-source client in intake.py stays. This call site stays too.
+    """
     url = "https://api.notion.com/v1/databases/%s/query" % SCOREBOARD_DB
     rows: list[dict] = []
     cursor = None
+    shape_of = _intake_mod().scoreboard_shape
     while True:
         body: dict = {"page_size": 100}
         if cursor:
@@ -474,11 +479,19 @@ def _query_scoreboard(token: str) -> list[dict]:
         except urllib.error.HTTPError as exc:
             raise ToolError("notion http %s" % exc.code) from None
         for item in payload.get("results") or []:
+            if not isinstance(item, dict):
+                continue
             props = item.get("properties") or {}
+            if not isinstance(props, dict):
+                props = {}
+            shape = shape_of(item)
             rows.append({
-                "ID": _plain(props.get("ID") or {}),
-                "Task": _plain(props.get("Task") or {}),
-                "Status": _plain(props.get("Status") or {}),
+                "id": shape["id"],
+                "title": shape["title"],
+                "status": shape["status"],
+                "ID": shape["id"],
+                "Task": shape["title"],
+                "Status": shape["status"],
                 "Claimed by": _plain(props.get("Claimed by") or {}),
                 "Last update": _plain(props.get("Last update") or {}),
                 "Run ID": _plain(props.get("Run ID") or {}),

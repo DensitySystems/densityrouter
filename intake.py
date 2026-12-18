@@ -471,17 +471,39 @@ def _related_row(prop, index):
     return ""
 
 
+def scoreboard_shape(page):
+    """id, title, and status shared with the 2022-06-28 database reader.
+
+    id is the ID property. title is the Task title. status is Status.
+    Both Scoreboard clients call this. Neither client is removed.
+    """
+    props = {}
+    if isinstance(page, dict):
+        found = page.get("properties")
+        if isinstance(found, dict):
+            props = found
+    return {
+        "id": _prop_text(props.get("ID")),
+        "title": _prop_text(props.get("Task")),
+        "status": _prop_text(props.get("Status")),
+    }
+
+
 def _board_snapshot(page):
     props = page.get("properties") if isinstance(page.get("properties"), dict) else {}
+    shape = scoreboard_shape(page)
     snap = {
-        "ID": _prop_text(props.get("ID")),
-        "Task": _prop_text(props.get("Task")),
-        "Status": _prop_text(props.get("Status")),
+        "ID": shape["id"],
+        "Task": shape["title"],
+        "Status": shape["status"],
         "Claimed by": _prop_text(props.get("Claimed by")),
         "Last update": _prop_text(props.get("Last update")),
         "Repo": _prop_text(props.get("Repo")),
         "edit time": _text(page.get("last_edited_time")),
         "page id": _text(page.get("id")),
+        "id": shape["id"],
+        "title": shape["title"],
+        "status": shape["status"],
     }
     if "Run ID" in props:
         snap["Run ID"] = _prop_text(props.get("Run ID"))
