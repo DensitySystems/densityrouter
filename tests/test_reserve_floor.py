@@ -98,8 +98,8 @@ class ReserveFloorTests(unittest.TestCase):
     def test_above_floor_stays_ranked(self):
         udir = self._snaps({h: 80 for h in POOLS})
         result = self._route(udir)
-        self.assertEqual(sorted(self._ranked(result)), sorted(D.FALLBACK))
-        self.assertFalse(result["skipped"])
+        self.assertEqual(sorted(self._ranked(result)), sorted(h for h in D.FALLBACK if h != "grokbot"))
+        self.assertEqual(result["skipped"], [("grokbot", "relay seat is not a builder")])
         for row in result["ranked"]:
             U, _state = D.usage_for(row["harness"], udir, self.now_ts)
             self.assertEqual(row["U"], round(U, 3))
@@ -145,7 +145,7 @@ class ReserveFloorTests(unittest.TestCase):
         result = self._route(udir)
         self.assertNotIn("agy-gemini", self._ranked(result))
         self.assertIn("agy-gemini", self._why(result, "agy-gemini"))
-        self.assertEqual(sorted(self._ranked(result)), ["claude-code", "cursor", "grok-build", "grokbot"])
+        self.assertEqual(sorted(self._ranked(result)), ["claude-code", "cursor", "grok-build"])
         self.assertAlmostEqual(D.pool_remaining_fraction("agy-gemini", udir), 0.10)
 
     def test_grok_weekly_is_its_only_meter(self):
@@ -174,7 +174,7 @@ class ReserveFloorTests(unittest.TestCase):
 
     def test_unknown_is_not_full_or_empty(self):
         result = self._route(None)
-        self.assertEqual(sorted(self._ranked(result)), sorted(D.FALLBACK))
+        self.assertEqual(sorted(self._ranked(result)), sorted(h for h in D.FALLBACK if h != "grokbot"))
         self.assertFalse(any("reserve" in why for _h, why in result["skipped"]))
         for row in result["ranked"]:
             self.assertTrue(row["usage"].startswith("unknown"))
@@ -190,7 +190,7 @@ class ReserveFloorTests(unittest.TestCase):
         udir = os.path.join(self.tmp, "gap")
         os.makedirs(udir)
         result = self._route(udir)
-        self.assertEqual(sorted(self._ranked(result)), sorted(D.FALLBACK))
+        self.assertEqual(sorted(self._ranked(result)), sorted(h for h in D.FALLBACK if h != "grokbot"))
         self.assertFalse(any(why.startswith("reserve") for _h, why in result["skipped"]))
         for row in result["ranked"]:
             self.assertEqual(row["usage"], "config-gap")

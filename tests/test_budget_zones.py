@@ -153,7 +153,7 @@ class BudgetZoneTests(unittest.TestCase):
     def test_yellow_orange_stay_ranked_and_alert(self):
         udir = self._snaps({"grok-build": 80, "cursor": 50, "agy-gemini": 30})
         result = self._route(udir)
-        self.assertEqual(sorted(self._ranked(result)), sorted(POOLS))
+        self.assertEqual(sorted(self._ranked(result)), sorted(h for h in POOLS if h != "grokbot"))
         self.assertEqual(self._row(result, "cursor")["zone"], "yellow")
         self.assertEqual(self._row(result, "agy-gemini")["zone"], "orange")
         self.assertEqual(self._row(result, "grok-build")["zone"], "green")
@@ -176,8 +176,8 @@ class BudgetZoneTests(unittest.TestCase):
 
     def test_unknown_has_no_zone(self):
         result = self._route(None)
-        self.assertEqual(sorted(self._ranked(result)), sorted(POOLS))
-        self.assertFalse(result["skipped"])
+        self.assertEqual(sorted(self._ranked(result)), sorted(h for h in POOLS if h != "grokbot"))
+        self.assertEqual(result["skipped"], [("grokbot", "relay seat is not a builder")])
         for row in result["ranked"]:
             self.assertIsNone(row["zone"])
             self.assertTrue(row["usage"].startswith("unknown"))

@@ -79,17 +79,16 @@ class AbilityRoute(unittest.TestCase):
         self.assertEqual(result["basis"], "usage")
         self.assertEqual(result["task_type"], "code_edit")
         claude = self._row(result, "claude-code")
-        bot = self._row(result, "grokbot")
         grok = self._row(result, "grok-build")
         cursor = self._row(result, "cursor")
         self.assertEqual(claude["score"], _ability(0.9))
-        self.assertEqual(bot["score"], _ability(0.9))
         self.assertEqual(grok["score"], _metered(0.9, grok["U"]))
         self.assertEqual(cursor["score"], grok["score"])
         self.assertGreater(claude["score"], grok["score"])
         names = [row["harness"] for row in result["ranked"]]
-        self.assertLess(names.index("claude-code"), names.index("grokbot"))
-        self.assertLess(names.index("grokbot"), names.index("grok-build"))
+        self.assertNotIn("grokbot", names)
+        self.assertEqual(dict(result["skipped"])["grokbot"], "relay seat is not a builder")
+        self.assertLess(names.index("claude-code"), names.index("grok-build"))
         self.assertLess(names.index("grok-build"), names.index("cursor"))
         self.assertLess(names.index("cursor"), names.index("agy-gemini"))
 
@@ -115,7 +114,8 @@ class AbilityRoute(unittest.TestCase):
         self.assertEqual(result["basis"], "ability-only")
         self.assertTrue(all(row["usage"] == "config-gap" for row in result["ranked"]))
         names = [row["harness"] for row in result["ranked"]]
-        self.assertEqual(names[:4], ["grok-build", "cursor", "claude-code", "grokbot"])
+        self.assertEqual(names, ["grok-build", "cursor", "claude-code", "agy-gemini"])
+        self.assertNotIn("grokbot", names)
         self.assertEqual(self._row(result, "grok-build")["score"], self._row(result, "claude-code")["score"])
         self.assertEqual(result["decided_by"], "score tie -> fallback order")
 

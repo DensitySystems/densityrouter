@@ -451,9 +451,9 @@ class Phase7Carryovers(unittest.TestCase):
             caps[h]["enabled"] = False
         udir = self._udir("enabled")
         r = D.route("Objective: Fix the build script.\n", self.capmap, caps, udir=udir, now=self.now_ts)
-        self.assertEqual([row["harness"] for row in r["ranked"]], ["grok-build", "cursor", "claude-code", "grokbot", "agy-gemini"])
+        self.assertEqual([row["harness"] for row in r["ranked"]], ["grok-build", "cursor", "claude-code", "agy-gemini"])
         self.assertEqual([row["harness"] for row in r["ranked"] if row["harness"] in POOL], POOL)
-        self.assertEqual(r["skipped"], [])
+        self.assertEqual(r["skipped"], [("grokbot", "relay seat is not a builder")])
         self.assertNotIn("cursor", [h for h, _why in r["skipped"]])
         self.assertNotIn("grok-build", [h for h, _why in r["skipped"]])
 

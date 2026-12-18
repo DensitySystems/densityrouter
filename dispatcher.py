@@ -8,6 +8,7 @@ PRECEDENCE (CA M3), one order, everywhere:
      (no cap gate: a missing, null, or 0 cap is no ceiling; enabled is not a skip)
   2. score = A^0.6 * U^0.4 * H
      A harness with config score "ability" uses A^0.6 * H and is not multiplied by U.
+     On code_edit, grokbot is skipped before scoring: relay seat is not a builder.
      When every scored harness is config-gap, score = A^0.6 * H (basis ability-only).
      Ties then go to the lowest recent usage-counter count, then fallback order.
   3. fallback order (Grok Build > Cursor > AGY/Gemini) ONLY as tie-break
@@ -1412,6 +1413,10 @@ def route(text, capmap, caps, udir=None, health=None, job=None, now=None, cooldo
         zone, zone_skip = _apply_zone(h, udir, now, zones)
         if zone_skip:
             _skip(h, fact, "zone red", zone_skip)
+            continue
+        if ttype == "code_edit" and h == "grokbot":
+            reason = "relay seat is not a builder"
+            _skip(h, fact, reason, reason)
             continue
         A = capmap[h].get(ttype)
         U, ustate = usage_for(h, udir, now)

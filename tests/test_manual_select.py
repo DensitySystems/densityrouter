@@ -159,8 +159,9 @@ class ManualSelectTests(unittest.TestCase):
         via = self._route(udir, TWO, effort={h: "low" for h in D.FALLBACK})
         self.assertEqual([r["harness"] for r in got["ranked"]], [r["harness"] for r in via["ranked"]])
         self.assertEqual(self._scores(got), self._scores(via))
-        self.assertEqual(got["decided_by"], "score tie -> fallback order")
+        self.assertEqual(got["decided_by"], "score")
         self.assertEqual(got["task_type"], "code_edit")
+        self.assertNotIn("grokbot", [r["harness"] for r in got["ranked"]])
         self._pairs_match(got)
         for row in got["ranked"]:
             self._assert_kept(row, "low", "stored")
@@ -235,7 +236,7 @@ class ManualSelectTests(unittest.TestCase):
         got = self._route(udir, text)
         base = self._route(udir, CODE)
         self.assertEqual(got["ranked"][0]["harness"], "cursor")
-        self.assertEqual([r["harness"] for r in got["ranked"]][1:], ["claude-code", "grokbot", "grok-build", "agy-gemini"])
+        self.assertEqual([r["harness"] for r in got["ranked"]][1:], ["claude-code", "grok-build", "agy-gemini"])
         tail = [r["harness"] for r in got["ranked"]][1:]
         self.assertEqual([h for h in tail if h in ("grok-build", "agy-gemini")], ["grok-build", "agy-gemini"])
         self.assertEqual(self._scores(got), self._scores(base))

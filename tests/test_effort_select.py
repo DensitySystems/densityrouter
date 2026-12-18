@@ -301,7 +301,7 @@ class EffortSelectTests(unittest.TestCase):
         self.assertTrue(D.waste_active("cursor", udir, self.now_ts))
         result = self._same_score(udir, TWO, CODE)
         order = [r["harness"] for r in result["ranked"]]
-        self.assertEqual(order, ["grok-build", "claude-code", "grokbot", "agy-gemini", "cursor"])
+        self.assertEqual(order, ["grok-build", "claude-code", "agy-gemini", "cursor"])
         self.assertEqual([h for h in order if h in ("grok-build", "cursor", "agy-gemini")], ["grok-build", "agy-gemini", "cursor"])
         cursor = self._row(result, "cursor")
         self.assertEqual(cursor["zone"], "red")
@@ -366,6 +366,11 @@ class EffortSelectTests(unittest.TestCase):
         direct = D.route(TWO, self.cap, self.caps, udir=udir, now=when.timestamp())
         self.assertEqual(printed["explanations"], direct["explanations"])
         for item in printed["explanations"]:
+            if item["harness"] == "grokbot":
+                self.assertFalse(item["ranked"])
+                self.assertNotIn("effort", item)
+                self.assertEqual(item["codes"], ["relay seat is not a builder"])
+                continue
             self.assertEqual(item["effort"], "medium")
             self.assertEqual(item["effort_why"], "multi-site")
 

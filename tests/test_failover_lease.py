@@ -50,7 +50,7 @@ class FailoverLease(unittest.TestCase):
         self.capmap = D.load(os.path.join(ROOT, "capability-map.json"))
         self.caps = D.load(os.path.join(ROOT, "caps.json"))
         ranked = [r["harness"] for r in D.route(self.text, self.capmap, self.caps)["ranked"] if r["score"] is not None]
-        self.assertEqual(ranked, ["claude-code", "grokbot", "grok-build", "cursor", "agy-gemini"])
+        self.assertEqual(ranked, ["claude-code", "grok-build", "cursor", "agy-gemini"])
         self.assertEqual([h for h in ranked if h in ("grok-build", "cursor", "agy-gemini")], ["grok-build", "cursor", "agy-gemini"])
         self.assertNotIn("async-fake", ranked)
         self.assertEqual(D.WALK_STATUSES, {"failed_retryable", "timed_out", "failed_hold:usage", "failed_hold:not_installed"})
@@ -104,9 +104,9 @@ class FailoverLease(unittest.TestCase):
         statuses = {"claude-code": "failed_retryable", "grokbot": "failed_retryable", "grok-build": "failed_retryable", "cursor": "failed_retryable", "agy-gemini": "done"}
         rc, out = self.go(self._returning(statuses, seen))
         self.assertEqual(rc, 0, out["handoff"]["status"])
-        self.assertEqual([h for h, _j, _p in seen], ["claude-code", "grokbot", "grok-build", "cursor", "agy-gemini"])
-        self.assertEqual(out["handoff"]["walked"], ["claude-code", "grokbot", "grok-build", "cursor", "agy-gemini"])
-        self.assertEqual([a["status"] for a in out["attempts"]], ["failed_retryable", "failed_retryable", "failed_retryable", "failed_retryable", "done"])
+        self.assertEqual([h for h, _j, _p in seen], ["claude-code", "grok-build", "cursor", "agy-gemini"])
+        self.assertEqual(out["handoff"]["walked"], ["claude-code", "grok-build", "cursor", "agy-gemini"])
+        self.assertEqual([a["status"] for a in out["attempts"]], ["failed_retryable", "failed_retryable", "failed_retryable", "done"])
         self.assertEqual(out["call"]["status"], "done")
         self.assertEqual(out["call"]["harness"], "agy-gemini")
         self.assertIn("ROUTED LIVE -> agy-gemini (done)", out["handoff"]["status"])
@@ -117,8 +117,8 @@ class FailoverLease(unittest.TestCase):
         statuses = {"claude-code": "timed_out", "grokbot": "timed_out", "grok-build": "timed_out", "cursor": "done", "agy-gemini": "done"}
         rc, out = self.go(self._returning(statuses, seen))
         self.assertEqual(rc, 0, out["handoff"]["status"])
-        self.assertEqual([h for h, _j, _p in seen], ["claude-code", "grokbot", "grok-build", "cursor"])
-        self.assertEqual(out["handoff"]["walked"], ["claude-code", "grokbot", "grok-build", "cursor"])
+        self.assertEqual([h for h, _j, _p in seen], ["claude-code", "grok-build", "cursor"])
+        self.assertEqual(out["handoff"]["walked"], ["claude-code", "grok-build", "cursor"])
         self.assertEqual(out["call"]["status"], "done")
         self.assertIsNone(D.lease_held(out["handoff"]["job"]))
 
@@ -127,9 +127,9 @@ class FailoverLease(unittest.TestCase):
         statuses = {"claude-code": "failed_hold:usage", "grokbot": "failed_hold:usage", "grok-build": "failed_hold:usage", "cursor": "done", "agy-gemini": "done"}
         rc, out = self.go(self._returning(statuses, seen))
         self.assertEqual(rc, 0, out["handoff"]["status"])
-        self.assertEqual([h for h, _j, _p in seen], ["claude-code", "grokbot", "grok-build", "cursor"])
-        self.assertEqual([a["status"] for a in out["attempts"]], ["failed_hold:usage", "failed_hold:usage", "failed_hold:usage", "done"])
-        self.assertEqual(out["handoff"]["walked"], ["claude-code", "grokbot", "grok-build", "cursor"])
+        self.assertEqual([h for h, _j, _p in seen], ["claude-code", "grok-build", "cursor"])
+        self.assertEqual([a["status"] for a in out["attempts"]], ["failed_hold:usage", "failed_hold:usage", "done"])
+        self.assertEqual(out["handoff"]["walked"], ["claude-code", "grok-build", "cursor"])
         self.assertIsNone(D.lease_held(out["handoff"]["job"]))
 
     def test_stop_on_done(self):
@@ -182,10 +182,10 @@ class FailoverLease(unittest.TestCase):
         self.assertNotEqual(rc, 0)
         self.assertEqual(rc, 6)
         self.assertNotIn("NOT_DISPATCHED", D.WALK_STATUSES)
-        self.assertEqual([h for h, _j, _p in seen], ["claude-code", "grokbot", "grok-build", "cursor", "agy-gemini"])
+        self.assertEqual([h for h, _j, _p in seen], ["claude-code", "grok-build", "cursor", "agy-gemini"])
         self.assertEqual(out["call"]["status"], "NOT_DISPATCHED")
         self.assertEqual(out["call"]["harness"], "agy-gemini")
-        self.assertEqual(out["handoff"]["walked"], ["claude-code", "grokbot", "grok-build", "cursor", "agy-gemini"])
+        self.assertEqual(out["handoff"]["walked"], ["claude-code", "grok-build", "cursor", "agy-gemini"])
         self.assertIsNone(D.lease_held(out["handoff"]["job"]))
         blocked = HC.call("cursor")
         self.assertEqual((blocked["status"], blocked["reason"]), ("REFUSED", "no packet"))  # cursor invoke path is real: no smoke ping
@@ -213,7 +213,7 @@ class FailoverLease(unittest.TestCase):
             return {"harness": h, "status": "done"}
         rc, out = self.go(call_fn)
         self.assertEqual(rc, 0, out["handoff"]["status"])
-        self.assertEqual(seen, ["claude-code", "grokbot", "grok-build", "cursor"])
+        self.assertEqual(seen, ["claude-code", "grok-build", "cursor"])
         job = out["handoff"]["job"]
         self.assertFalse(os.path.exists(self._lease_path(job)))
         self.assertIsNone(D.lease_held(job))
@@ -262,8 +262,8 @@ class FailoverLease(unittest.TestCase):
         rc, out = self.go(call_fn)
         job = out["handoff"]["job"]
         self.assertEqual(rc, 6)
-        self.assertEqual(saw, [True, True, True, True, True])
-        self.assertEqual(out["handoff"]["walked"], ["claude-code", "grokbot", "grok-build", "cursor", "agy-gemini"])
+        self.assertEqual(saw, [True, True, True, True])
+        self.assertEqual(out["handoff"]["walked"], ["claude-code", "grok-build", "cursor", "agy-gemini"])
         got = next(a for a in out["attempts"] if a["harness"] == "cursor")
         self.assertEqual(got["status"], HC.NOT_DISPATCHED)
         self.assertEqual(got["reason"], "no invoke path on this host")

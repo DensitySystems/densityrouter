@@ -99,7 +99,8 @@ class ScenarioTable(unittest.TestCase):
         r = self._route(CODE_EDIT, udir)
         self.assertEqual(r["task_type"], "code_edit")
         self.assertFalse(r["lan"])
-        self.assertEqual([row["harness"] for row in r["ranked"]], ["grok-build", "cursor", "claude-code", "grokbot", "agy-gemini"])
+        self.assertEqual([row["harness"] for row in r["ranked"]], ["grok-build", "cursor", "claude-code", "agy-gemini"])
+        self.assertNotIn("grokbot", [row["harness"] for row in r["ranked"]])
         self.assertEqual([row["harness"] for row in r["ranked"] if row["harness"] in POOL], POOL)
         self.assertEqual(r["decided_by"], "score tie -> fallback order")
         self.assertFalse(r["phase1"])
@@ -138,7 +139,7 @@ class ScenarioTable(unittest.TestCase):
         # Higher remaining is not placed below a lower one among the metered three.
         # Ability harnesses are not multiplied by U, so they rank above this burn.
         names = [row["harness"] for row in r["ranked"]]
-        self.assertEqual(names, ["claude-code", "grokbot", "grok-build", "cursor", "agy-gemini"])
+        self.assertEqual(names, ["claude-code", "grok-build", "cursor", "agy-gemini"])
         self.assertEqual([h for h in names if h in POOL], POOL)
 
     def test_scenario_s3_weekly_waste_beats_cursor_on_refactor(self):
@@ -174,7 +175,7 @@ class ScenarioTable(unittest.TestCase):
             row = self._row(r, h)
             self.assertEqual(row["usage"], "fresh")
             self.assertAlmostEqual(row["U"], 0.60, places=3)
-        for h in ("claude-code", "grokbot"):
+        for h in ("claude-code",):
             row = self._row(r, h)
             self.assertEqual(row["usage"], "config-gap")
             self.assertEqual(row["U"], 0.0)

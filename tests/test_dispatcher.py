@@ -54,7 +54,8 @@ class T(unittest.TestCase):
         r = D.route("research on nd-07 (203.0.113.11)", CAP, CAPS)  # N1: concrete LAN target, not bare words; self.assertEqual([x["harness"] for x in r["ranked"]], ["grok-build"])
     def test_m3_tie_uses_fallback(self):
         cm = {h: {"code_edit": 0.5} for h in D.FALLBACK}; r = D.route("code", cm, CAPS)
-        print("\n  M3 tie:", r["ranked"][0]["harness"], r["decided_by"]); self.assertEqual(r["ranked"][0]["harness"], "claude-code"); self.assertIn("fallback", r["decided_by"])
+        print("\n  M3 tie:", r["ranked"][0]["harness"], r["decided_by"]); self.assertEqual(r["ranked"][0]["harness"], "claude-code"); self.assertEqual(r["decided_by"], "score")
+        self.assertNotIn("grokbot", [row["harness"] for row in r["ranked"]])
         metered = [row["harness"] for row in r["ranked"] if row["harness"] in ("grok-build", "cursor", "agy-gemini")]
         self.assertEqual(metered[0], "grok-build")
     def test_m3_unknown_uses_fallback(self):
@@ -68,8 +69,10 @@ class T(unittest.TestCase):
         
         r = D.route("code", CAP, caps)
         ranked = [x["harness"] for x in r["ranked"]]
-        self.assertEqual(sorted(ranked), sorted(D.FALLBACK))
+        self.assertEqual(sorted(ranked), sorted(h for h in D.FALLBACK if h != "grokbot"))
         self.assertIn("grok-build", ranked)
+        self.assertNotIn("grokbot", ranked)
+        self.assertEqual(dict(r["skipped"])["grokbot"], "relay seat is not a builder")
         self.assertFalse(any("cap" in why for _h, why in r["skipped"]))
     # L2
     def test_usage_fresh_snapshot(self):
