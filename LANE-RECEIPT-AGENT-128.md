@@ -97,7 +97,7 @@ Local branch `agent-128-standup` only. Not pushed.
 ```
 AGENT-128 (Grok Build). Current host is ws0, the desk (densityrouter-ws0): the ledger and panel already run there, and Duet reaches the lab through lab-mcp on that desk. Home after Spine r7.6 is the Spine at step 10, class R, state in CNPG. The move is part of step 10. The sheet was not changed.
 
-Stood up on local branch agent-128-standup. Merged the Federalist Patriot decide-only lane router (63eeed7, e42a6fd) onto the AGENT-50, AGENT-81, and Wave-2 line. Merge d47963bd5d618e86875b0e454792d8241bde7d4a. The router picks a landing and does not dispatch, send, post, or pay.
+Stood up on local branch agent-128-standup. Merged the Federalist Patriot decide-only lane router (63eeed7, e42a6fd) onto the AGENT-50, AGENT-81, and Wave-2 line. Merge d47963bd5d618e86875b0e454792d8241bde7d4a. Receipt 932b1b64d1320a2c743df08e05a95e9be6f99dae. The router picks a landing and does not dispatch, send, post, or pay.
 
 Checked: unittest 587 OK in 52.828s. MCP pytest 45 passed. Ledger verify true on a temp day file. Ephemeral panel answered /api/events, /lanes, /api/lanes (canary HEALTHY), and /api/lanes/preview (take, agy-gemini). lane-decide exit 0, same landing. Canary 8/8. lab-mcp.service still active. Its server file hash is unchanged. No push. No unit swap. No host move.
 ```
