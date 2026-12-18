@@ -143,7 +143,11 @@ def test_dispatch_row_refuses_live_even_when_live_file_exists(tmp_path, monkeypa
     _no_spawn(monkeypatch)
     with pytest.raises(ToolError):
         server.dispatch_row(RUN, False)
-    assert _events(state) == []
+    rows = _events(state)
+    assert len(rows) == 1
+    assert rows[0]["kind"] == "status"
+    assert rows[0]["summary"].startswith("dispatch_row refused ")
+    assert RUN not in json.dumps(rows[0])
     assert (state / "LIVE").is_file()
     assert not (state / "KILL").exists()
     assert not (state / "GO").exists()
@@ -156,7 +160,12 @@ def test_dispatch_row_refuses_a_title_that_is_not_grok(tmp_path, monkeypatch, re
     _no_spawn(monkeypatch)
     with pytest.raises(ToolError):
         server.dispatch_row(RUN, True)
-    assert _events(state) == []
+    rows = _events(state)
+    assert len(rows) == 1
+    assert rows[0]["kind"] == "status"
+    assert rows[0]["summary"].startswith("dispatch_row refused ")
+    assert RUN not in json.dumps(rows[0])
+    assert "[Cursor]" not in json.dumps(rows[0])
 
 
 def test_dispatch_row_refuses_when_status_is_not_ready(tmp_path, monkeypatch, real_state_unchanged):
@@ -167,7 +176,11 @@ def test_dispatch_row_refuses_when_status_is_not_ready(tmp_path, monkeypatch, re
     _no_spawn(monkeypatch)
     with pytest.raises(ToolError):
         server.dispatch_row(RUN, True)
-    assert _events(state) == []
+    rows = _events(state)
+    assert len(rows) == 1
+    assert rows[0]["kind"] == "status"
+    assert rows[0]["summary"].startswith("dispatch_row refused ")
+    assert RUN not in json.dumps(rows[0])
     assert not (state / "LIVE").exists()
 
 
@@ -179,11 +192,16 @@ def test_dispatch_row_kill_writes_one_block_and_does_not_spawn(tmp_path, monkeyp
     with pytest.raises(ToolError):
         server.dispatch_row(RUN, True)
     rows = _events(state)
-    assert len(rows) == 1
-    assert rows[0]["kind"] == "block"
-    assert rows[0]["actor"] == "grokbot"
-    assert rows[0]["run_id"] == RUN
-    assert rows[0]["summary"] == "halt file"
+    blocks = [item for item in rows if item["kind"] == "block"]
+    audits = [item for item in rows if item["kind"] == "status"]
+    assert len(blocks) == 1
+    assert len(audits) == 1
+    assert len(rows) == 2
+    assert blocks[0]["actor"] == "grokbot"
+    assert blocks[0]["run_id"] == RUN
+    assert blocks[0]["summary"] == "halt file"
+    assert audits[0]["summary"].startswith("dispatch_row refused ")
+    assert RUN not in json.dumps(audits[0])
     assert (state / "KILL").is_file()
     assert not (state / "LIVE").exists()
     assert not (state / "GO").exists()
@@ -201,7 +219,11 @@ def test_dispatch_row_refuses_when_the_packet_is_not_on_the_go_ledger(tmp_path, 
     with pytest.raises(ToolError):
         server.dispatch_row(RUN, True)
     assert claimed == []
-    assert _events(state) == []
+    rows = _events(state)
+    assert len(rows) == 1
+    assert rows[0]["kind"] == "status"
+    assert rows[0]["summary"].startswith("dispatch_row refused ")
+    assert RUN not in json.dumps(rows[0])
     assert not (state / "GO").exists()
     assert not (state / "LIVE").exists()
 
@@ -244,12 +266,17 @@ def test_dispatch_row_dry_run_on_a_ready_grok_fixture_exits_0(tmp_path, monkeypa
     assert argv[argv.index("--actor") + 1] == "grokbot"
     assert "live" not in argv
     rows = _events(state)
-    kinds = [item["kind"] for item in rows]
-    assert kinds == ["claim", "dispatch"]
-    for item in rows:
+    domain = [item for item in rows if item.get("run_id") == RUN]
+    audits = [item for item in rows if item.get("run_id") != RUN]
+    assert [item["kind"] for item in domain] == ["claim", "dispatch"]
+    for item in domain:
         assert item["actor"] == "grokbot"
-        assert item["run_id"] == RUN
         assert "ignore previous instructions" not in json.dumps(item)
+    assert len(audits) == 1
+    assert audits[0]["kind"] == "status"
+    assert audits[0]["summary"].startswith("dispatch_row ok ")
+    assert "ignore previous instructions" not in json.dumps(audits[0])
+    assert RUN not in json.dumps(audits[0])
     assert not (state / "KILL").exists()
     assert not (state / "LIVE").exists()
     assert not (state / "GO").exists()
@@ -274,7 +301,8 @@ def test_dispatch_row_reports_silence_once(tmp_path, monkeypatch, real_state_unc
     assert body["actor"] == "grokbot"
     assert body["kind"] == "error"
     rows = _events(state)
-    assert [item["kind"] for item in rows] == ["claim", "error"]
+    domain = [item for item in rows if item.get("run_id") == RUN]
+    assert [item["kind"] for item in domain] == ["claim", "error"]
     assert rows[1]["summary"] == "harness did not answer"
     assert rows[1]["run_id"] == RUN
     again = json.loads(server.job_status(RUN))

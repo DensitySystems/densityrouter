@@ -11,6 +11,8 @@ from starlette.testclient import TestClient
 
 import server
 
+_REAL_REMOTE_VERIFY = server.remote_verify
+
 TEST_KEY = "anvs_" + ("A" * 43)
 TEST_ID = "ask_" + ("a" * 32)
 OTHER_KEY = "anvs_" + ("B" * 43)
@@ -489,6 +491,24 @@ def _event_rows(state: Path) -> list[dict]:
     return rows
 
 
+def _one_audit(state: Path, tool: str, code: str, arguments: dict, hidden: tuple[str, ...]) -> dict:
+    """One new ledger line. The summary hash matches the scrubbed args. Hidden text is absent."""
+    rows = _event_rows(state)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["kind"] == "status"
+    assert row["status"] == code
+    summary = row["summary"]
+    assert summary.startswith("%s %s " % (tool, code))
+    digest = summary.rsplit(" ", 1)[-1].replace(":", "")
+    expect = hashlib.sha256(server._scrub(arguments).encode("utf-8")).hexdigest()
+    assert digest == expect
+    blob = json.dumps(row)
+    for raw in hidden:
+        assert raw not in blob
+    return row
+
+
 def _no_spawn(monkeypatch) -> None:
     def fake_run(*_args, **_kwargs):
         raise AssertionError("spawned")
@@ -539,7 +559,13 @@ def test_relay_to_grok_refuses_when_not_go(tmp_path, monkeypatch, real_router_un
     assert missing != sha
     with pytest.raises(ToolError):
         server.relay_to_grok(missing, True)
-    assert _event_rows(state) == []
+    _one_audit(
+        state,
+        "relay_to_grok",
+        "refused",
+        {"row_id": missing, "dry_run": True},
+        (missing, TEST_KEY),
+    )
     assert not (state / "KILL").exists()
     assert not (state / "LIVE").exists()
     assert not (state / "GO").exists()
@@ -552,7 +578,13 @@ def test_relay_to_grok_refuses_dry_run_false(tmp_path, monkeypatch, real_router_
     _no_spawn(monkeypatch)
     with pytest.raises(ToolError):
         server.relay_to_grok(sha, False)
-    assert _event_rows(state) == []
+    _one_audit(
+        state,
+        "relay_to_grok",
+        "refused",
+        {"row_id": sha, "dry_run": False},
+        (sha, TEST_KEY),
+    )
     assert not (state / "LIVE").exists()
     assert not (state / "KILL").exists()
     assert not (state / "GO").exists()
@@ -572,7 +604,13 @@ def test_relay_to_grok_hour_cap_writes_nothing(tmp_path, monkeypatch, real_route
     )
     with pytest.raises(ToolError):
         server.relay_to_grok(sha, True)
-    assert _event_rows(state) == []
+    _one_audit(
+        state,
+        "relay_to_grok",
+        "refused",
+        {"row_id": sha, "dry_run": True},
+        (sha, TEST_KEY),
+    )
 
 
 def test_notes_inbox_marks_untrusted_and_does_not_run_text(tmp_path, monkeypatch):
@@ -635,23 +673,26 @@ def test_accepted_call_writes_one_event_as_the_caller(tmp_path, monkeypatch, rea
     finally:
         server._key_id_ctx.reset(token)
     assert body["existed"] is False
-    rows = _event_rows(state)
-    assert len(rows) == 1
-    assert rows[0]["actor"] == TEST_ID
-    assert rows[0]["kind"] == "status"
-    assert rows[0]["status"] == "ok"
-    assert rows[0]["summary"] == "router_kill"
-    assert rows[0]["packet_sha12"] == ""
+    row = _one_audit(state, "router_kill", "ok", {}, (TEST_KEY,))
+    assert row["actor"] == TEST_ID
+    assert row["packet_sha12"] == ""
 
 
-def test_refused_call_writes_no_router_event(tmp_path, monkeypatch, real_router_untouched):
+def test_refused_call_writes_one_audit_line_and_no_side_file(tmp_path, monkeypatch, real_router_untouched):
     state = tmp_path / "state"
     _point_scratch(monkeypatch, tmp_path, state)
     (tmp_path / "GO-LEDGER.md").write_text("", encoding="utf-8")
     (tmp_path / "RUNS.tsv").write_text("", encoding="utf-8")
+    raw = "/tmp/packet.md"
     with pytest.raises(ToolError):
-        server.router_dispatch("/tmp/packet.md", True)
-    assert _event_rows(state) == []
+        server.router_dispatch(raw, True)
+    _one_audit(
+        state,
+        "router_dispatch",
+        "refused",
+        {"packet_sha12": raw, "dry_run": True},
+        (raw, TEST_KEY),
+    )
     assert not (state / "KILL").exists()
     assert not (state / "LIVE").exists()
     assert not (state / "GO").exists()
@@ -681,8 +722,8 @@ def test_four_reads_mark_untrusted_and_return_instructions_as_data(
 ):
     """Scoreboard, ledger, relay_status, and notes_inbox set untrusted.
 
-    An instruction-shaped fixture is returned as data. The router event
-    summary stays the tool name. The text is not executed.
+    An instruction-shaped fixture is returned as data. The audit summary
+    names the tool and does not copy the text. The text is not executed.
     """
     state = tmp_path / "state"
     _point_scratch(monkeypatch, tmp_path, state)
@@ -743,14 +784,151 @@ def test_four_reads_mark_untrusted_and_return_instructions_as_data(
 
     tool_names = {"scoreboard", "ledger", "relay_status", "notes_inbox"}
     rows = _event_rows(state)
-    tool_rows = [row for row in rows if row.get("summary") in tool_names]
-    assert {row["summary"] for row in tool_rows} == tool_names
-    for row in tool_rows:
-        assert INSTRUCTION not in row["summary"]
-        assert row["summary"] in tool_names
+    audits = []
+    for row in rows:
+        if row.get("packet_sha12") == sha:
+            continue
+        summary = str(row.get("summary") or "")
+        head = summary.split(" ", 1)[0]
+        if row.get("kind") == "status" and head in tool_names:
+            audits.append(row)
+    assert {row["summary"].split(" ", 1)[0] for row in audits} == tool_names
+    assert len(audits) == 5
+    for row in audits:
+        assert INSTRUCTION not in json.dumps(row)
+        assert row["summary"].split(" ", 1)[0] in tool_names
     planted = [row for row in rows if row.get("packet_sha12") == sha]
     assert len(planted) == 1
     assert planted[0]["summary"] == INSTRUCTION
     assert not (state / "KILL").exists()
     assert not (state / "LIVE").exists()
     assert not (state / "GO").exists()
+
+
+def test_safe_label_rejects_key_material():
+    assert server._safe_label("ring one") == "ring one"
+    assert server._safe_label("  ring   one  ") == "ring one"
+    assert server._safe_label(TEST_KEY) == ""
+    assert server._safe_label("prefix " + TEST_KEY) == ""
+    assert server._safe_label("x" * 65) == ""
+    assert server._safe_label("bad\nlabel") == ""
+    assert server._safe_label(None) == ""
+    assert server._safe_label("") == ""
+
+
+def test_admit_returns_the_label_not_the_key(monkeypatch):
+    def fake(key):
+        if key == TEST_KEY:
+            return {"live": True, "id": TEST_ID, "label": "ring one"}
+        return {"live": False, "id": ""}
+
+    monkeypatch.setattr(server, "remote_verify", fake)
+    server._verify_cache.clear()
+    status, key_id, label = server.admit(TEST_KEY)
+    assert status == 200
+    assert key_id == TEST_ID
+    assert label == "ring one"
+    assert TEST_KEY not in label
+
+
+def test_remote_verify_reads_the_label_and_posts_the_hash(monkeypatch):
+    monkeypatch.setattr(server, "remote_verify", _REAL_REMOTE_VERIFY)
+    monkeypatch.setenv("ANVIL_VERIFY_URL", "https://verify.invalid/check")
+    monkeypatch.setenv("ANVIL_INTERNAL_VERIFY_TOKEN", "t" * 32)
+    captured = {}
+
+    class Resp:
+        status = 200
+
+        def read(self, _n):
+            return json.dumps({
+                "valid": True,
+                "key": {"id": TEST_ID, "label": "ring one", "prefix": "anvs_hidden"},
+            }).encode()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    def fake_open(self, req, timeout=5):
+        captured["body"] = req.data.decode("utf-8")
+        return Resp()
+
+    monkeypatch.setattr(server.urllib.request.OpenerDirector, "open", fake_open)
+    result = server.remote_verify(TEST_KEY)
+    assert result == {"live": True, "id": TEST_ID, "label": "ring one"}
+    assert TEST_KEY not in captured["body"]
+    assert "keyHash" in captured["body"]
+    assert TEST_KEY not in result["label"]
+
+
+def test_each_call_appends_one_audit_line_without_raw_args(
+    client, tmp_path, monkeypatch, real_router_untouched
+):
+    """Temp state. One new ledger line per call. No argument values and no key."""
+    state = tmp_path / "state"
+    server._rate_hits.clear()
+    _point_scratch(monkeypatch, tmp_path, state)
+    (tmp_path / "GO-LEDGER.md").write_text("", encoding="utf-8")
+    (tmp_path / "RUNS.tsv").write_text("", encoding="utf-8")
+
+    def fake(key):
+        if key == TEST_KEY:
+            return {"live": True, "id": TEST_ID, "label": "ring one"}
+        return {"live": False, "id": ""}
+
+    monkeypatch.setattr(server, "remote_verify", fake)
+    server._verify_cache.clear()
+    response = client.post(
+        "/k/%s/mcp" % TEST_KEY,
+        headers={"Accept": "application/json", "Content-Type": "application/json"},
+        json={
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {"name": "router_kill", "arguments": {}},
+        },
+    )
+    assert response.status_code == 200
+    assert TEST_KEY not in response.text
+    first = _one_audit(state, "router_kill", "ok", {}, (TEST_KEY, TEST_ID))
+    assert first["actor"] == "ring one"
+
+    raw = "raw-arg-value-not-for-the-ledger"
+    id_token = server._key_id_ctx.set(TEST_ID)
+    label_token = server._key_label_ctx.set("ring one")
+
+    def refuse():
+        raise ToolError("refused")
+
+    try:
+        with pytest.raises(ToolError):
+            server._guard("ledger", {"run_id": raw, "token": TEST_KEY}, refuse)
+    finally:
+        server._key_id_ctx.reset(id_token)
+        server._key_label_ctx.reset(label_token)
+    rows = _event_rows(state)
+    assert len(rows) == 2
+    second = rows[1]
+    assert second["kind"] == "status"
+    assert second["actor"] == "ring one"
+    assert second["status"] == "refused"
+    assert second["summary"].startswith("ledger refused ")
+    digest = second["summary"].rsplit(" ", 1)[-1].replace(":", "")
+    expect = hashlib.sha256(
+        server._scrub({"run_id": raw, "token": TEST_KEY}).encode("utf-8")
+    ).hexdigest()
+    assert digest == expect
+    blob = json.dumps(second)
+    assert raw not in blob
+    assert TEST_KEY not in blob
+    assert TEST_ID not in blob
+    calls = tmp_path / "mcp-state" / "calls.jsonl"
+    call_lines = [line for line in calls.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(call_lines) == 2
+    assert TEST_KEY not in calls.read_text(encoding="utf-8")
+    monkeypatch.delenv("DISPATCH_STATE", raising=False)
+    server._guard("ledger", {"run_id": raw}, lambda: "ok")
+    assert len(_event_rows(state)) == 2

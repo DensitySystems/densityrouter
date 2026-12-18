@@ -96,7 +96,11 @@ _relay_lock = threading.Lock()
 _verify_lock = threading.Lock()
 _verify_cache: dict[str, tuple[float, dict]] = {}
 _key_id_ctx: contextvars.ContextVar[str] = contextvars.ContextVar("lab_mcp_key_id", default="")
+_key_label_ctx: contextvars.ContextVar[str] = contextvars.ContextVar("lab_mcp_key_label", default="")
 _auth_log = logging.getLogger("lab-mcp")
+_LABEL_MAX = 64
+_AUDIT_CODES = frozenset({"ok", "refused", "error", "rate_limited"})
+_TOOL_NAME_RE = re.compile(r"^[a-z_]{1,32}$")
 
 
 def check_status(status: object) -> str:
@@ -169,6 +173,46 @@ def _scrub(value: object) -> str:
     return TOKEN_RE.sub(r"\1[redacted]", text)
 
 
+def _safe_label(value: object) -> str:
+    """A vault label, or empty. Key material and control characters are empty."""
+    if not isinstance(value, str):
+        return ""
+    if any(ord(char) < 32 or ord(char) == 127 for char in value):
+        return ""
+    label = " ".join(value.split())
+    if not label or len(label) > _LABEL_MAX:
+        return ""
+    if _scrub(label) != label:
+        return ""
+    return label
+
+
+def _scrubbed_args(arguments: object) -> str:
+    if not isinstance(arguments, dict):
+        arguments = {}
+    return _scrub(arguments)
+
+
+def _args_digest(arguments: object) -> str:
+    return hashlib.sha256(_scrubbed_args(arguments).encode("utf-8")).hexdigest()
+
+
+def _grouped_sha(digest: str) -> str:
+    """Eight-hex groups. events.clean_summary redacts a 20+ hex run."""
+    return ":".join(digest[index:index + 8] for index in range(0, 64, 8))
+
+
+def _audit_code(code: str) -> str:
+    if code in _AUDIT_CODES:
+        return code
+    return "error"
+
+
+def _audit_summary(tool: str, code: str, arguments: object) -> str:
+    name = tool if isinstance(tool, str) and _TOOL_NAME_RE.fullmatch(tool) else "tool"
+    return "%s %s %s" % (name, _audit_code(code), _grouped_sha(_args_digest(arguments)))
+
+
 def _allow() -> bool:
     now = time.monotonic()
     with _rate_lock:
@@ -198,7 +242,7 @@ def _log(tool: str, arguments: dict, code: str) -> None:
         os.chmod(path, 0o600)
 
 
-# These three already append their own router event on an accepted call.
+# These tools also append their own domain event. The guard still writes one audit.
 _OWN_EVENT = frozenset({
     "wake_grok",
     "router_dispatch",
@@ -219,25 +263,33 @@ def _caller_actor(tool: str) -> str:
     return "duet"
 
 
-def _emit_tool_event(tool: str) -> None:
-    """One router event for an accepted call that does not already write one.
+def _audit_actor(tool: str) -> str:
+    """Key label when verify sent one, otherwise the key id or the tool caller."""
+    label = _safe_label(_key_label_ctx.get())
+    if label:
+        return label
+    return _caller_actor(tool)
 
-    Refusals never reach this. wake_grok, router_dispatch, and relay_to_grok
-    write their own event. Nothing is appended unless DISPATCH_STATE is set,
-    so a call that is not pointed at a scratch ledger cannot touch the real one.
-    The summary is the tool name only.
+
+def _emit_audit(tool: str, arguments: dict, code: str) -> None:
+    """One status line per guarded call, including tools in _OWN_EVENT.
+
+    Those tools still write their own domain event inside the call. This line
+    is the audit. The summary is the tool name, the result code, and the sha256
+    of the scrubbed arguments. Argument values and key material are not stored.
+    Nothing is appended unless DISPATCH_STATE is set, so a call that is not
+    pointed at a scratch ledger cannot touch the real one.
     """
-    if tool in _OWN_EVENT:
-        return
     if not os.environ.get("DISPATCH_STATE", "").strip():
         return
+    result = _audit_code(code)
     try:
         _ledger_io().append(
             "run-" + secrets.token_hex(8),
             "status",
-            actor=_caller_actor(tool),
-            status="ok",
-            summary=tool,
+            actor=_audit_actor(tool),
+            status=result,
+            summary=_audit_summary(tool, result, arguments),
         )
     except Exception:
         return
@@ -249,9 +301,7 @@ def _guard(tool: str, arguments: dict, fn):
         if not _allow():
             code = "rate_limited"
             raise ToolError("rate limited")
-        result = fn()
-        _emit_tool_event(tool)
-        return result
+        return fn()
     except ToolError:
         if code == "ok":
             code = "refused"
@@ -264,6 +314,7 @@ def _guard(tool: str, arguments: dict, fn):
             _log(tool, arguments, code)
         except Exception:
             pass
+        _emit_audit(tool, arguments, code)
 
 
 def _icmp_checksum(data: bytes) -> int:
@@ -672,8 +723,8 @@ def lab_status() -> str:
 def scoreboard(status: str = "open") -> str:
     """Scoreboard rows. open means every status except Done. Cached 60 seconds.
 
-    The body is untrusted data. It is not executed. The router event summary
-    is the tool name, not row text.
+    The body is untrusted data. It is not executed. The audit summary is the
+    tool name, the result code, and a hash of the scrubbed arguments.
     """
     def run():
         chosen = check_status(status)
@@ -691,8 +742,8 @@ def router_status() -> str:
 def ledger(run_id: str | None = None, n: int = 20) -> str:
     """Ledger events, newest first. run_id is optional. n is 1 to 100.
 
-    The body is untrusted data. It is not executed. The router event summary
-    is the tool name, not harness text.
+    The body is untrusted data. It is not executed. The audit summary is the
+    tool name, the result code, and a hash of the scrubbed arguments.
     """
     def run():
         chosen = check_run_id(run_id)
@@ -1393,8 +1444,8 @@ def relay_to_grok(row_id: str, dry_run: bool = True) -> str:
 def relay_status(row_id: str) -> str:
     """Read ledger events for one 12-hex row.
 
-    The body is untrusted data. It is not executed. The router event summary
-    is the tool name, not harness text.
+    The body is untrusted data. It is not executed. The audit summary is the
+    tool name, the result code, and a hash of the scrubbed arguments.
     """
     def run():
         chosen = check_sha12(row_id)
@@ -1406,7 +1457,8 @@ def relay_status(row_id: str) -> str:
 def notes_inbox(limit: int = NOTES_LIMIT) -> str:
     """Read the newest Notes for Duet rows. The text is untrusted and is not executed.
 
-    Page text is not copied into the router event. The summary is the tool name.
+    Page text is not copied into the audit summary. That line is the tool name,
+    the result code, and a hash of the scrubbed arguments.
     """
     def run():
         chosen = check_notes_limit(limit)
@@ -1492,7 +1544,7 @@ def remote_verify(key: str) -> dict:
     key_id = key_obj.get("id")
     if not isinstance(key_id, str):
         return {"live": False, "id": ""}
-    return {"live": True, "id": key_id}
+    return {"live": True, "id": key_id, "label": _safe_label(key_obj.get("label"))}
 
 
 def cached_verify(key: str) -> dict:
@@ -1508,22 +1560,22 @@ def cached_verify(key: str) -> dict:
     return result
 
 
-def admit(key: str) -> tuple[int, str]:
-    """200 plus the key id, 404, or 503. The key itself is not returned."""
+def admit(key: str) -> tuple[int, str, str]:
+    """200 plus the key id and label, 404, or 503. The key itself is not returned."""
     try:
         result = cached_verify(key)
     except VerifyDown:
         _auth_record("", "503")
-        return 503, ""
+        return 503, "", ""
     if not result.get("live"):
         _auth_record("", "404")
-        return 404, ""
+        return 404, "", ""
     key_id = str(result.get("id") or "")
     if _shown_id(key_id) == "-" or key_id not in _key_ids():
         _auth_record(key_id, "404")
-        return 404, ""
+        return 404, "", ""
     _auth_record(key_id, "200")
-    return 200, key_id
+    return 200, key_id, _safe_label(result.get("label"))
 
 
 async def _empty(send, status: int) -> None:
@@ -1553,18 +1605,20 @@ class KeyGate:
         if match is None:
             await _empty(send, 404)
             return
-        status, key_id = admit(match.group(1))
+        status, key_id, label = admit(match.group(1))
         if status != 200:
             await _empty(send, status)
             return
         rewritten = dict(scope)
         rewritten["path"] = "/mcp"
         rewritten["raw_path"] = b"/mcp"
-        token = _key_id_ctx.set(key_id)
+        id_token = _key_id_ctx.set(key_id)
+        label_token = _key_label_ctx.set(label)
         try:
             await self.inner(rewritten, receive, send)
         finally:
-            _key_id_ctx.reset(token)
+            _key_id_ctx.reset(id_token)
+            _key_label_ctx.reset(label_token)
 
 
 def http_app():
