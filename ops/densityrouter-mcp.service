@@ -1,0 +1,21 @@
+[Unit]
+Description=densityrouter-mcp on 127.0.0.1:8770
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/share/lab-mcp/venv/bin/python %h/agentic/projects/densityrouter-ws0/mcp/server.py
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=DISPATCH_STATE=%h/agentic/projects/densityrouter-ws0/state
+Environment=ROUTER_ROOT=%h/agentic/projects/densityrouter-ws0
+Environment=LAB_MCP_INVENTORY=%h/agentic/projects/densitylabs/ops/lab-mcp/inventory.toml
+EnvironmentFile=%h/.config/lab-mcp/env
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=%h/.local/state/lab-mcp %h/agentic/projects/densityrouter-ws0/state
+
+[Install]
+WantedBy=default.target
