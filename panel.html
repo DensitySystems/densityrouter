@@ -187,7 +187,8 @@
   nav { margin-top: 0.75rem; display: flex; flex-wrap: wrap; gap: 0.5rem; }
   html[data-view="routing"] nav a[data-view="routing"],
   html[data-view="stats"] nav a[data-view="stats"],
-  html[data-view="harnesses"] nav a[data-view="harnesses"] {
+  html[data-view="harnesses"] nav a[data-view="harnesses"],
+  html[data-view="lanes"] nav a[data-view="lanes"] {
     background: var(--color-accent);
     color: var(--color-on-accent);
     border-color: transparent;
@@ -197,7 +198,13 @@
   main [data-view-panel] { display: none; }
   html[data-view="routing"] main [data-view-panel="routing"],
   html[data-view="stats"] main [data-view-panel="stats"],
-  html[data-view="harnesses"] main [data-view-panel="harnesses"] { display: block; }
+  html[data-view="harnesses"] main [data-view-panel="harnesses"],
+  html[data-view="lanes"] main [data-view-panel="lanes"] { display: block; }
+  .lane-tabs, .lane-filters { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.75rem 0; }
+  .lane-tabs button[aria-pressed="true"], .lane-filters button[aria-pressed="true"] { background: var(--color-accent); color: var(--color-on-accent); }
+  .lane-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0.75rem; }
+  .lane-card { border: 1px solid var(--color-border); border-radius: var(--radius); padding: 0.75rem 1rem; background: var(--color-card); }
+  #lane-queue { margin: 0.75rem 0 1rem; }
   .stats, .manage { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 0.75rem; }
   #hash-kpi { max-width: 360px; }
   #hash-kpi strong { font-size: 1.35rem; font-weight: 600; letter-spacing: -0.02em; display: block; margin: 0.35rem 0; }
@@ -216,7 +223,11 @@
 <script>
 (function () {
   var path = location.pathname.replace(/\/+$/, "") || "/";
-  document.documentElement.dataset.view = path.endsWith("/stats") ? "stats" : path.endsWith("/harness") ? "harnesses" : "routing";
+  var view = "routing";
+  if (path.endsWith("/stats")) view = "stats";
+  else if (path.endsWith("/harness")) view = "harnesses";
+  else if (path.endsWith("/lanes")) view = "lanes";
+  document.documentElement.dataset.view = view;
   if (new URLSearchParams(location.search).get("chrome") === "0") document.documentElement.dataset.chrome = "off";
 })();
 </script>
@@ -233,6 +244,7 @@
   <a data-href="/" data-view="routing" href="/">Routing</a>
   <a data-href="/stats" data-view="stats" href="/stats">Stats</a>
   <a data-href="/harness" data-view="harnesses" href="/harness">Harnesses</a>
+  <a data-href="/lanes" data-view="lanes" href="/lanes">Lanes</a>
 </nav>
 <script>
 (function () {
@@ -383,6 +395,55 @@
     <h2>Manage harnesses</h2>
     <p class="error" id="harness-error"></p>
     <div class="manage" id="harness-list"></div>
+  </section>
+</div>
+<div data-view-panel="lanes">
+  <p class="lede" id="lane-status">Decide-only lane router. Credit: Federalist Patriot. Nothing on this page sends, posts, or pays.</p>
+  <aside class="panel" id="lane-queue"><h2>Action queue</h2><p>Action queue is empty.</p></aside>
+  <div class="lane-tabs" id="lane-tabs">
+    <button type="button" data-lane-view="control" aria-pressed="true">Control Map</button>
+    <button type="button" data-lane-view="simulator">Route Simulator</button>
+    <button type="button" data-lane-view="escalation">Escalation and Stop-Review</button>
+    <button type="button" data-lane-view="health">Health and Audit</button>
+  </div>
+  <section id="lane-control">
+    <div class="lane-filters">
+      <button type="button" data-lane-filter="all" aria-pressed="true">All</button>
+      <button type="button" data-lane-filter="strict">Strict owned</button>
+      <button type="button" data-lane-filter="shared">Shared pool</button>
+      <button type="button" data-lane-filter="overrides">Active overrides</button>
+    </div>
+    <label class="num">Search lanes and workers <input type="search" id="lane-search" autocomplete="off" spellcheck="false"></label>
+    <div class="lane-grid" id="lane-cards"></div>
+    <div class="lane-grid" id="worker-cards"></div>
+  </section>
+  <section id="lane-simulator" hidden>
+    <p class="lede">Try a job. The preview is a dry run. Keys 1 to 4 switch views.</p>
+    <div id="lane-presets"></div>
+    <form id="lane-preview-form" class="add-grid">
+      <label class="num">Job type <input type="text" id="lane-type" value="code_edit" maxlength="41" autocomplete="off" spellcheck="false"></label>
+      <label class="num">Priority
+        <select id="lane-priority"><option>P0</option><option>P1</option><option selected>P2</option><option>P3</option></select>
+      </label>
+      <label class="num">Target <input type="text" id="lane-target" maxlength="41" autocomplete="off" spellcheck="false"></label>
+      <label class="num">External action
+        <select id="lane-external"><option value="">none</option><option>send</option><option>post</option><option>payment</option></select>
+      </label>
+      <label class="check"><input type="checkbox" id="lane-approved"> Human approval</label>
+      <label class="check"><input type="checkbox" id="lane-red"> Red-zone stress</label>
+      <button type="submit" class="primary">Dry-run preview</button>
+    </form>
+    <pre id="lane-preview-out"></pre>
+  </section>
+  <section id="lane-escalation" hidden>
+    <div id="lane-ladder"></div>
+    <p id="lane-bottleneck"></p>
+    <div id="lane-halts"></div>
+  </section>
+  <section id="lane-health" hidden>
+    <div id="lane-canary"></div>
+    <p id="lane-policy"></p>
+    <div id="lane-audit"></div>
   </section>
 </div>
 </main>
@@ -988,12 +1049,109 @@ $("refresh-logs").addEventListener("click", () => { refreshLogs().catch((err) =>
 $("read-usage").addEventListener("click", () => { readUsage().catch((err) => { $("stats-error").textContent = String(err); }); });
 $("add-form").addEventListener("submit", (event) => { addBot(event).catch((err) => { $("harness-error").textContent = String(err); }); });
 
+let lanePayload = null;
+let laneFilter = "all";
+function showLaneView(name) {
+  ["control", "simulator", "escalation", "health"].forEach((item) => {
+    const node = $("lane-" + item);
+    if (node) node.hidden = item !== name;
+  });
+  document.querySelectorAll("#lane-tabs button").forEach((button) => {
+    button.setAttribute("aria-pressed", button.getAttribute("data-lane-view") === name ? "true" : "false");
+  });
+}
+function laneCards() {
+  const needle = ($("lane-search").value || "").trim().toLowerCase();
+  const lanes = (lanePayload.views.control_map.lanes || []).filter((lane) => {
+    if (laneFilter === "strict" && lane.mode !== "strict") return false;
+    if (laneFilter === "shared" && lane.mode !== "shared") return false;
+    if (laneFilter === "overrides" && !lane.override) return false;
+    if (needle && lane.id.toLowerCase().indexOf(needle) === -1) return false;
+    return true;
+  });
+  $("lane-cards").innerHTML = lanes.map((lane) => {
+    const chain = (lane.chain || []).map((row) => "<div class='meter-row'><span>" + row.worker + "</span><span>" + row.score + "</span><i class='meter'><i style='width:" + Math.max(0, Math.min(100, row.score * 100)) + "%'></i></i></div>").join("");
+    return "<article class='lane-card'><h3>" + lane.id + "</h3><p>" + lane.mode + "</p>" + chain + "</article>";
+  }).join("");
+  const workers = (lanePayload.views.control_map.workers || []).filter((worker) => !needle || worker.id.toLowerCase().indexOf(needle) !== -1);
+  $("worker-cards").innerHTML = workers.map((worker) => "<article class='lane-card'><h3>" + worker.id + "</h3><p>blast radius " + worker.blast_radius + "</p><p>in flight " + worker.inflight + " / " + worker.concurrency + "</p></article>").join("");
+}
+function renderLanes() {
+  const status = lanePayload.status || {};
+  $("lane-status").textContent = "Mode " + (status.mode || "decide-only") + ". Canary " + (status.canary || "unknown") + ". Cases " + (status.cases || "0/0") + ". Credit: Federalist Patriot.";
+  const queue = lanePayload.queue || [];
+  $("lane-queue").innerHTML = "<h2>Action queue</h2>" + (queue.length ? queue.map((item) => "<p>" + item.priority + " " + item.id + " " + item.reason + "</p>").join("") : "<p>Action queue is empty.</p>");
+  laneCards();
+  const presets = lanePayload.views.simulator.presets || [];
+  $("lane-presets").innerHTML = presets.map((item) => "<p><strong>" + item.name + "</strong> " + item.decision.landing + (item.decision.gate ? " " + item.decision.gate : "") + "</p>").join("");
+  const ladder = lanePayload.views.escalation.ladder || [];
+  $("lane-ladder").innerHTML = ladder.map((step) => "<p>" + step.step + ". " + step.role + "</p>").join("");
+  $("lane-bottleneck").textContent = lanePayload.views.escalation.zero_bottleneck ? "Zero bottleneck. No halt is open." : "A halt is open. Only that job waits for review.";
+  const halts = lanePayload.views.escalation.stop_review.open || [];
+  $("lane-halts").innerHTML = halts.length ? halts.map((item) => "<p>" + item.job_id + " " + item.phase + "</p>").join("") : "<p>Halt, handoff, independent clearance, resume.</p>";
+  const canary = lanePayload.views.health.canary || {};
+  $("lane-canary").innerHTML = "<p>" + (canary.status || "") + " " + (canary.passed || 0) + "/" + (canary.total || 0) + "</p>";
+  const policy = lanePayload.views.health.policy || {};
+  $("lane-policy").textContent = "Unbypassable " + (policy.unbypassable || []).join(", ") + ". Emergency may override " + (policy.emergency_may_override || []).join(", ") + ".";
+  const audit = lanePayload.views.health.audit || [];
+  $("lane-audit").innerHTML = audit.length ? audit.map((row) => "<p>" + row.n + " " + row.kind + "</p>").join("") : "<p>Audit log is empty.</p>";
+}
+async function loadLanes() {
+  const response = await fetch(api("/api/lanes"));
+  const body = await response.json();
+  if (!response.ok) {
+    $("lane-status").textContent = body.error || "Lane router unavailable.";
+    return;
+  }
+  lanePayload = body;
+  renderLanes();
+}
+document.querySelectorAll("#lane-tabs button").forEach((button) => {
+  button.addEventListener("click", () => showLaneView(button.getAttribute("data-lane-view")));
+});
+document.querySelectorAll("[data-lane-filter]").forEach((button) => {
+  button.addEventListener("click", () => {
+    laneFilter = button.getAttribute("data-lane-filter");
+    document.querySelectorAll("[data-lane-filter]").forEach((item) => item.setAttribute("aria-pressed", item === button ? "true" : "false"));
+    if (lanePayload) laneCards();
+  });
+});
+$("lane-search").addEventListener("input", () => { if (lanePayload) laneCards(); });
+$("lane-preview-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const payload = {
+    id: "preview",
+    type: $("lane-type").value.trim(),
+    priority: $("lane-priority").value,
+    text: "",
+    target: $("lane-target").value.trim() || null,
+    external_action: $("lane-external").value || null,
+    human_approval: $("lane-approved").checked
+  };
+  if ($("lane-red").checked) payload.headroom = 0.1;
+  fetch(api("/api/lanes/preview"), {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(payload)
+  }).then((response) => response.json()).then((body) => {
+    $("lane-preview-out").textContent = JSON.stringify(body, null, 2);
+  }).catch((err) => { $("lane-preview-out").textContent = String(err); });
+});
+document.addEventListener("keydown", (event) => {
+  if (VIEW !== "lanes") return;
+  const tag = event.target && event.target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+  const map = {"1": "control", "2": "simulator", "3": "escalation", "4": "health"};
+  if (map[event.key]) showLaneView(map[event.key]);
+});
+
 const VIEW = document.documentElement.dataset.view || "routing";
 function boot() {
   const copy = {
     routing: ["Routing", "One defaults file holds the numbers. This page switches the active preset, or saves a manual adjustment as the custom profile."],
     stats: ["Stats", "Refresh adds a fresh usage-log entry. Each card reads the most recent entry."],
-    harnesses: ["Harnesses", "Turn routing on or off, set the account label and timeout, or add a bot copied from grok, cursor, or agy."]
+    harnesses: ["Harnesses", "Turn routing on or off, set the account label and timeout, or add a bot copied from grok, cursor, or agy."],
+    lanes: ["Lanes", "Decide-only lane router. Credit: Federalist Patriot. Nothing on this page sends, posts, or pays."]
   };
   const pair = copy[VIEW] || copy.routing;
   $("page-title").textContent = pair[0];
@@ -1001,6 +1159,7 @@ function boot() {
   document.title = pair[0];
   if (VIEW === "stats") return loadStats();
   if (VIEW === "harnesses") return loadHarnesses();
+  if (VIEW === "lanes") return loadLanes();
   return load();
 }
 boot().catch((err) => showError(String(err)));

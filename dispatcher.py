@@ -1530,6 +1530,15 @@ def main():
     a.add_argument("--ledger", default=C.path("go_ledger")); a.add_argument("--runs", default=C.path("runs")); a.add_argument("--usage-dir")
     a.add_argument("--actor", default=None, help="event actor; a non-empty value wins over DENSITYROUTER_ACTOR")
     a = sp.add_parser("adapters")
+    a = sp.add_parser("lane-decide", help="Federalist Patriot lane router dry-run; decides only and writes nothing")
+    a.add_argument("--map", default=None)
+    a.add_argument("--id", default="preview")
+    a.add_argument("--type", required=True)
+    a.add_argument("--priority", default="P2")
+    a.add_argument("--target", default=None)
+    a.add_argument("--text", default="")
+    a.add_argument("--external", default=None)
+    a.add_argument("--approved", action="store_true")
     a = sp.add_parser("live", help="LIVE-WIRING r1: live caller; offline unless env DISPATCH_LIVE is exactly 1")
     a.add_argument("packet"); a.add_argument("--ledger", default=C.path("go_ledger")); a.add_argument("--runs", default=C.path("runs")); a.add_argument("--usage-dir")
     a.add_argument("--harness", help="tests and operator use only: pin this harness after full checks; refusal exits 7; unset leaves routing unchanged")
@@ -1559,5 +1568,24 @@ def main():
         print(json.dumps(out, indent=1)); sys.exit(rc)
     elif x.cmd == "adapters":
         print(json.dumps(ADAPTERS, indent=1)); print(f"global kill file: {KILL}")
+    elif x.cmd == "lane-decide":
+        # Federalist Patriot lane router. Decide only. No send, no audit write.
+        import lane_router as LR
+        try:
+            router = LR.LaneRouter.load(x.map) if x.map else LR.LaneRouter.load_default()
+            decision = router.preview({
+                "id": x.id,
+                "type": x.type,
+                "priority": x.priority,
+                "text": x.text,
+                "target": x.target,
+                "external_action": x.external,
+                "human_approval": bool(x.approved),
+            })
+        except (OSError, ValueError):
+            print("lane-decide refused", file=sys.stderr)
+            sys.exit(2)
+        print(json.dumps(decision, indent=1, sort_keys=True))
+        sys.exit(0 if decision["landing"] != "reject" else 2)
 
 if __name__ == "__main__": main()
