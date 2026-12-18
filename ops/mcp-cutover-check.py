@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Ask a loopback MCP server for its tool list and print the eleven names.
+"""Ask a loopback MCP server for its tool list and print the thirteen names.
 
 Connects to a port on the loopback host. Calls initialize, then tools/list.
-Prints the eleven catalog names and exits 0 only when that set is exact.
-Does not listen, does not bind port 8770, and does not stop or start a unit.
+Prints the thirteen catalog names and exits 0 only when that set is exact.
+The set is the original eleven plus dispatch_row and job_status, which is
+what the staged densityrouter MCP server lists. Does not listen, does not
+bind port 8770, and does not stop or start a unit.
 
 Later swap order. Comments only. This script does not do these steps.
 1. Bring the new unit up on a spare loopback port. Leave port 8770 on the old unit.
-2. Run this script with that spare port. It prints the eleven names and exits 0.
+2. Run this script with that spare port. It prints the thirteen names and exits 0.
 3. After an explicit yes: stop the old unit, bind the new unit on port 8770,
    and run this script again with port 8770.
 4. Rollback: stop the new unit and start the old unit.
@@ -26,7 +28,7 @@ import urllib.request
 # Built without a dotted literal so the source stays free of host addresses.
 _LOOPBACK = ".".join(("127", "0", "0", "1"))
 _KEY_RE = re.compile(r"^anvs_[A-Za-z0-9_-]{43}$")
-_ELEVEN = (
+_THIRTEEN = (
     "lab_status",
     "scoreboard",
     "router_status",
@@ -38,6 +40,8 @@ _ELEVEN = (
     "relay_to_grok",
     "relay_status",
     "notes_inbox",
+    "dispatch_row",
+    "job_status",
 )
 
 
@@ -114,7 +118,7 @@ def _tool_names(port, key):
 
 
 def _exact(found):
-    return len(found) == len(_ELEVEN) and sorted(found) == sorted(_ELEVEN)
+    return len(found) == len(_THIRTEEN) and sorted(found) == sorted(_THIRTEEN)
 
 
 def main(argv):
@@ -142,9 +146,9 @@ def _main(argv):
         return 2
     found = _tool_names(port, key)
     if not _exact(found):
-        print("tool list is not the eleven names", file=sys.stderr)
+        print("tool list is not the thirteen names", file=sys.stderr)
         return 1
-    sys.stdout.write("".join(name + "\n" for name in _ELEVEN))
+    sys.stdout.write("".join(name + "\n" for name in _THIRTEEN))
     return 0
 
 

@@ -16,7 +16,7 @@ ROOT = os.path.dirname(HERE)
 SCRIPT = os.path.join(ROOT, "ops", "mcp-cutover-check.py")
 _LOOPBACK = ".".join(("127", "0", "0", "1"))
 KEY = "anvs_" + ("C" * 43)
-ELEVEN = (
+THIRTEEN = (
     "lab_status",
     "scoreboard",
     "router_status",
@@ -28,6 +28,8 @@ ELEVEN = (
     "relay_to_grok",
     "relay_status",
     "notes_inbox",
+    "dispatch_row",
+    "job_status",
 )
 _DOTTED = re.compile(r"(?:\d{1,3}\.){3}\d{1,3}")
 
@@ -118,13 +120,13 @@ def _run(port, key=KEY):
 
 
 class CutoverCheckTests(unittest.TestCase):
-    def test_script_exits_0_and_prints_the_eleven_names(self):
-        box = _Box(tuple(reversed(ELEVEN)))
+    def test_script_exits_0_and_prints_the_thirteen_names(self):
+        box = _Box(tuple(reversed(THIRTEEN)))
         self.addCleanup(box.close)
         self.assertNotEqual(box.port, 8770)
         proc = _run(box.port)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(proc.stdout.splitlines(), list(ELEVEN))
+        self.assertEqual(proc.stdout.splitlines(), list(THIRTEEN))
         self.assertNotIn(KEY, proc.stdout)
         self.assertNotIn(KEY, proc.stderr)
         methods = [json.loads(hit["body"].decode("utf-8"))["method"] for hit in box.httpd.hits]
@@ -133,18 +135,19 @@ class CutoverCheckTests(unittest.TestCase):
         self.assertTrue(all("application/json" in hit["accept"] for hit in box.httpd.hits))
 
     def test_a_different_set_exits_nonzero(self):
-        names = list(ELEVEN[:-1]) + ["dispatch_row"]
+        # The old eleven-name list is no longer exact.
+        names = list(THIRTEEN[:-2])
         box = _Box(names)
         self.addCleanup(box.close)
         self.assertNotEqual(box.port, 8770)
         proc = _run(box.port)
         self.assertEqual(proc.returncode, 1)
         self.assertEqual(proc.stdout, "")
-        self.assertIn("eleven", proc.stderr)
+        self.assertIn("thirteen", proc.stderr)
         self.assertNotIn(KEY, proc.stderr)
 
     def test_initialize_failure_does_not_list_tools(self):
-        box = _Box(ELEVEN, fail_initialize=True)
+        box = _Box(THIRTEEN, fail_initialize=True)
         self.addCleanup(box.close)
         proc = _run(box.port)
         self.assertEqual(proc.returncode, 1)
@@ -153,7 +156,7 @@ class CutoverCheckTests(unittest.TestCase):
         self.assertEqual(methods, ["initialize"])
 
     def test_missing_key_does_not_connect(self):
-        box = _Box(ELEVEN)
+        box = _Box(THIRTEEN)
         self.addCleanup(box.close)
         proc = _run(box.port, key=None)
         self.assertEqual(proc.returncode, 2)
@@ -167,7 +170,9 @@ class CutoverCheckTests(unittest.TestCase):
         self.assertIsNone(_DOTTED.search(text))
         self.assertNotIn("socket.", text)
         self.assertNotIn("HTTPServer", text)
-        self.assertEqual(len(ELEVEN), 11)
+        self.assertEqual(len(THIRTEEN), 13)
+        self.assertIn("dispatch_row", THIRTEEN)
+        self.assertIn("job_status", THIRTEEN)
 
 
 if __name__ == "__main__":
