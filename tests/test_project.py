@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 import urllib.error
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 sys.dont_write_bytecode = True
@@ -24,6 +25,7 @@ _boot_state = tempfile.mkdtemp(prefix="project-import-")
 os.environ["DISPATCH_STATE"] = _boot_state
 sys.path.insert(0, ROOT)
 import events
+import intake
 import project
 if _prev_state is None:
     os.environ.pop("DISPATCH_STATE", None)
@@ -70,7 +72,7 @@ class _Resp:
 
 
 class FakeNotion:
-    def __init__(self, omit=(), reject_relation=False, fail=None):
+    def __init__(self, omit=(), reject_relation=False, fail=None, board_props=None):
         self.omit = set(omit)
         self.reject_relation = reject_relation
         self.fail = fail
@@ -79,6 +81,11 @@ class FakeNotion:
         self.patches = []
         self.databases = 0
         self.have_db = False
+        self.board_props = {} if board_props is None else dict(board_props)
+        self.board_patches = []
+        self.row_writes = []
+        self.notes = []
+        self.digests = []
 
     def urlopen(self, req, timeout=None):
         if self.fail:
@@ -110,6 +117,12 @@ class FakeNotion:
             })
         if method == "GET" and path == "/v1/data_sources/ds-1":
             return _Resp(self._schema())
+        if method == "GET" and path == "/v1/data_sources/" + intake._SCOREBOARD_ID:
+            return _Resp({
+                "object": "data_source",
+                "id": intake._SCOREBOARD_ID,
+                "properties": self.board_props,
+            })
         if method == "GET" and path.startswith("/v1/data_sources/"):
             raise urllib.error.HTTPError(
                 req.full_url, 404, "missing", email.message.EmailMessage(), io.BytesIO(b"{}"),
@@ -119,9 +132,33 @@ class FakeNotion:
             props = (body or {}).get("properties") or {}
             self.omit.difference_update(props)
             return _Resp(self._schema())
+        if method == "PATCH" and path == "/v1/data_sources/" + intake._SCOREBOARD_ID:
+            self.board_patches.append(body)
+            props = (body or {}).get("properties") or {}
+            for name, spec in props.items():
+                self.board_props[name] = {"type": next(iter(spec))}
+            return _Resp({
+                "object": "data_source",
+                "id": intake._SCOREBOARD_ID,
+                "properties": self.board_props,
+            })
         if method == "POST" and path == "/v1/data_sources/ds-1/query":
             return _Resp(self._query(body))
+        if method == "PATCH" and path.startswith("/v1/pages/"):
+            page_id = path.rsplit("/", 1)[-1]
+            self.row_writes.append((page_id, body.get("properties") or {}))
+            return _Resp({"object": "page", "id": page_id})
         if method == "POST" and path == "/v1/pages":
+            parent = body.get("parent") or {}
+            if parent.get("type") == "page_id":
+                page = self._stored_page(body, "digest")
+                self.digests.append(page)
+                return _Resp(page)
+            source = parent.get("data_source_id")
+            if source and source != "ds-1":
+                page = self._stored_page(body, "note")
+                self.notes.append(page)
+                return _Resp(page)
             props = body["properties"]
             if self.reject_relation and "Scoreboard" in props:
                 raise urllib.error.HTTPError(
@@ -130,6 +167,15 @@ class FakeNotion:
             self.pages.append(props)
             return _Resp({"object": "page", "id": "page-%s" % len(self.pages)})
         raise AssertionError("unexpected %s %s" % (method, path))
+
+    def _stored_page(self, body, kind):
+        return {
+            "object": "page",
+            "id": "%s-%s" % (kind, len(self.notes) + len(self.digests) + 1),
+            "parent": body.get("parent") or {},
+            "properties": body.get("properties") or {},
+            "children": body.get("children") or [],
+        }
 
     def _schema(self):
         props = {}
@@ -141,6 +187,18 @@ class FakeNotion:
 
     def _search(self, body):
         value = ((body or {}).get("filter") or {}).get("value")
+        query = (body or {}).get("query") or ""
+        if value == "page":
+            found = []
+            for page in self.notes + self.digests:
+                if project._result_title(page) == query:
+                    found.append(page)
+            return {
+                "object": "list",
+                "results": found,
+                "has_more": False,
+                "next_cursor": None,
+            }
         if self.have_db and value == "data_source":
             return {
                 "object": "list",
@@ -454,6 +512,216 @@ class ProjectLedger(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(stdout.getvalue(), "projected 1\n")
         self.assertNotIn(TOKEN, stdout.getvalue())
+
+
+def _note_title(page):
+    return project._result_title(page)
+
+
+def _digest_text(page):
+    parts = []
+    for block in page.get("children") or []:
+        rich = ((block.get("paragraph") or {}).get("rich_text") or [])
+        for item in rich:
+            parts.append(item["text"]["content"])
+    return "\n".join(parts)
+
+
+def _raw_event(event_id, at, kind, task="", harness="", summary="", tokens=None, cost=None):
+    item = {
+        "id": event_id,
+        "at": at,
+        "kind": kind,
+        "run_id": "run-" + event_id,
+        "task": task,
+        "actor": "Ada",
+        "status": "",
+        "harness": harness,
+        "repo": "DensitySystems/densityrouter",
+        "commit": "",
+        "summary": summary,
+        "hash": "e" * 64,
+    }
+    if tokens is not None:
+        item["tokens"] = tokens
+    if cost is not None:
+        item["cost"] = cost
+    return item
+
+
+class ProjectRollup(ProjectLedger):
+    def _calls(self, fake, method, path):
+        return [call for call in fake.calls if call == (method, path)]
+
+    def test_changed_rows_are_patched_once_and_a_second_pass_is_quiet(self):
+        events.append_event("run-1", "handoff", task="AGENT-51 " + PAGE, summary="first")
+        events.append_event("run-1", "usage", task="AGENT-51 " + PAGE, summary="meter", harness="grok-build")
+        events.append_event("run-1", "heartbeat", task="AGENT-51 " + PAGE, summary="beat")
+        events.append_event("run-1", "done", task="AGENT-51 " + PAGE, summary="bearer " + SECRET)
+        events.append_event("run-2", "claim", task="AGENT-52 " + OTHER, summary="other")
+        events.append_event("run-3", "rate", summary="no row")
+        fake = FakeNotion()
+        self.assertEqual(self._run(fake), 4)
+        self.assertEqual(len(fake.row_writes), 2)
+        self.assertEqual(len(fake.board_patches), 1)
+        spec = fake.board_patches[0]["properties"]
+        self.assertEqual(spec["Last event"], {"rich_text": {}})
+        self.assertEqual(spec["Event count"], {"number": {"format": "number"}})
+        self.assertNotIn("rollup", json.dumps(spec))
+        by_page = {page_id: props for page_id, props in fake.row_writes}
+        self.assertEqual(by_page[PAGE]["Event count"]["number"], 2)
+        self.assertTrue(_rich_of(by_page[PAGE], "Last event").startswith("done "))
+        self.assertNotIn(SECRET, json.dumps(by_page[PAGE]))
+        self.assertEqual(by_page[OTHER]["Event count"]["number"], 1)
+        self.assertEqual(len(fake.notes), 0)
+        board = "/v1/data_sources/" + intake._SCOREBOARD_ID
+        gets = self._calls(fake, "GET", board)
+        self.assertEqual(len(gets), 1)
+        again = self._run(fake)
+        self.assertEqual(again, 0)
+        self.assertEqual(len(fake.row_writes), 2)
+        self.assertEqual(self._calls(fake, "GET", board), gets)
+        events.append_event("run-4", "revert", task="AGENT-52 " + OTHER, summary="back")
+        self.assertEqual(self._run(fake), 1)
+        self.assertEqual(len(fake.row_writes), 3)
+        self.assertEqual(self._calls(fake, "GET", board), gets)
+        self.assertEqual(fake.row_writes[-1][0], OTHER)
+        self.assertEqual(fake.row_writes[-1][1]["Event count"]["number"], 2)
+        self.assertTrue(_rich_of(fake.row_writes[-1][1], "Last event").startswith("revert "))
+
+    def test_existing_columns_are_not_patched_again(self):
+        events.append_event("run-1", "block", task="AGENT-51 " + PAGE, summary="stuck")
+        fake = FakeNotion(board_props={
+            "Last event": {"type": "rich_text"},
+            "Event count": {"type": "number"},
+        })
+        self.assertEqual(self._run(fake), 1)
+        self.assertEqual(fake.board_patches, [])
+        self.assertEqual(len(fake.row_writes), 1)
+        self.assertEqual(self._state()["columns_ready"], "yes")
+
+    def test_heartbeat_notes_once_until_recovery(self):
+        start = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
+        fake = FakeNotion()
+        with mock.patch("urllib.request.urlopen", fake.urlopen):
+            with mock.patch("project._now", return_value=start):
+                events.append_event("run-1", "dispatch", task="AGENT-51 " + PAGE, summary="go")
+                self.assertEqual(project.project(), 1)
+            self.assertEqual(project.heartbeat(start + timedelta(minutes=29, seconds=59)), "ok")
+            self.assertEqual(fake.notes, [])
+            self.assertEqual(project.heartbeat(start + timedelta(minutes=30)), "stale")
+            self.assertEqual(project.heartbeat(start + timedelta(minutes=90)), "ok")
+            self.assertEqual(len(fake.notes), 1)
+            title = _note_title(fake.notes[0])
+            self.assertEqual(title, "Scoreboard view is stale since 2026-12-18T12:00:00Z")
+            self.assertEqual(fake.notes[0]["parent"]["data_source_id"], intake._NOTES_ID)
+            self.assertEqual(_rich_of(fake.notes[0]["properties"], "From"), "project.py")
+            caught = start + timedelta(hours=2)
+            with mock.patch("project._now", return_value=caught):
+                self.assertEqual(project.project(), 0)
+            self.assertEqual(len(fake.notes), 1)
+            self.assertEqual(project.heartbeat(caught + timedelta(minutes=1)), "recovered")
+            self.assertEqual(project.heartbeat(caught + timedelta(minutes=2)), "ok")
+            self.assertEqual(len(fake.notes), 2)
+            self.assertTrue(_note_title(fake.notes[1]).startswith("Scoreboard view recovered from "))
+            stored = self._state()
+            stored["last_run"] = "2026-12-18T12:00:00Z"
+            stored["stale_open"] = ""
+            stored["stale_since"] = ""
+            with open(os.path.join(self.tmp, "project-state.json"), "w", encoding="utf-8") as handle:
+                json.dump(stored, handle)
+            self.assertEqual(project.heartbeat(start + timedelta(minutes=30)), "stale")
+            self.assertEqual(project.heartbeat(start + timedelta(minutes=31)), "ok")
+            self.assertEqual(len(fake.notes), 2)
+
+    def test_never_run_is_one_stale_note(self):
+        fake = FakeNotion()
+        moment = datetime(2026, 12, 18, 15, 0, tzinfo=timezone.utc)
+        with mock.patch("urllib.request.urlopen", fake.urlopen):
+            self.assertEqual(project.heartbeat(moment), "stale")
+            self.assertEqual(project.heartbeat(moment), "ok")
+        self.assertEqual(len(fake.notes), 1)
+        self.assertEqual(
+            _note_title(fake.notes[0]),
+            "Scoreboard view is stale since no projection has run",
+        )
+        self.assertNotIn(TOKEN, json.dumps(fake.notes))
+
+    def test_digest_waits_for_regina_midnight_and_writes_once(self):
+        early = datetime(2026, 12, 18, 5, 30, tzinfo=timezone.utc)
+        late = datetime(2026, 12, 18, 6, 0, tzinfo=timezone.utc)
+        self.assertEqual(project._regina_day(early).isoformat(), "2026-12-17")
+        self.assertEqual(project._regina_day(late).isoformat(), "2026-12-18")
+        directory = os.path.join(self.tmp, "events")
+        os.makedirs(directory)
+        rows = [
+            _raw_event("h17", "2026-12-18T05:30:00.000000Z", "handoff", harness="cursor", summary="bearer " + SECRET),
+            _raw_event("d17", "2026-12-18T05:40:00.000000Z", "done", harness="grok-build", summary="shipped"),
+            _raw_event("b17", "2026-12-18T05:41:00.000000Z", "block", summary="stuck"),
+            _raw_event("r17", "2026-12-18T05:42:00.000000Z", "revert", summary="rolled"),
+            _raw_event("u17a", "2026-12-18T05:43:00.000000Z", "usage", harness="grok-build", tokens=10, cost=1.5),
+            _raw_event("u17b", "2026-12-18T05:44:00.000000Z", "usage", harness="cursor", tokens=4, cost=2),
+            _raw_event("u17c", "2026-12-18T05:45:00.000000Z", "usage", tokens=1, cost=0),
+            _raw_event("h18", "2026-12-18T06:30:00.000000Z", "handoff", summary="next day"),
+        ]
+        with open(os.path.join(directory, "2026-12-18.jsonl"), "w", encoding="utf-8") as handle:
+            for item in rows:
+                handle.write(json.dumps(item) + "\n")
+        fake = FakeNotion()
+        with mock.patch("urllib.request.urlopen", fake.urlopen):
+            self.assertEqual(project.digest(early), [])
+            self.assertEqual(fake.calls, [])
+            made = project.digest(late)
+            self.assertEqual(made, ["Digest 2026-12-17"])
+            self.assertEqual(project.digest(late), [])
+            stored = self._state()
+            stored["digests"] = ""
+            with open(os.path.join(self.tmp, "project-state.json"), "w", encoding="utf-8") as handle:
+                json.dump(stored, handle)
+            self.assertEqual(project.digest(late), ["Digest 2026-12-17"])
+        self.assertEqual(len(fake.digests), 1)
+        page = fake.digests[0]
+        self.assertEqual(page["parent"]["page_id"], project._PARENT_PAGE)
+        self.assertEqual(_note_title(page), "Digest 2026-12-17")
+        text = _digest_text(page)
+        self.assertIn("Handoffs: 1", text)
+        self.assertIn("Done: 1", text)
+        self.assertIn("Blocked: 1", text)
+        self.assertIn("Reverted: 1", text)
+        self.assertIn("h17 cursor", text)
+        self.assertNotIn("h18", text)
+        self.assertNotIn(SECRET, text)
+        self.assertIn("[REDACTED]", text)
+        self.assertIn("grok-build: 1 events, tokens 10, cost 1.5", text)
+        self.assertIn("cursor: 1 events, tokens 4, cost 2", text)
+        self.assertIn("(none): 1 events, tokens 1, cost 0", text)
+        self.assertNotIn(TOKEN, text)
+
+    def test_watch_unit_is_separate_from_intake(self):
+        watch = os.path.join(ROOT, "ops", "densityrouter-project-watch.service")
+        timer = os.path.join(ROOT, "ops", "densityrouter-project-watch.timer")
+        with open(watch, encoding="utf-8") as handle:
+            service = handle.read()
+        with open(timer, encoding="utf-8") as handle:
+            schedule = handle.read()
+        with open(UNIT, encoding="utf-8") as handle:
+            intake_unit = handle.read()
+        self.assertIn("project.py --watch", service)
+        self.assertNotIn("--watch", intake_unit)
+        self.assertIn("EnvironmentFile=", service)
+        self.assertIn("OnCalendar=*-*-* *:0/15:00", schedule)
+        self.assertNotIn("densityrouter-f1", service)
+        source = open(os.path.join(ROOT, "project.py"), encoding="utf-8").read()
+        self.assertNotIn("NOTION_TOKEN=", source)
+        self.assertIn("America/Regina", source)
+
+    def test_heartbeat_refuses_f1(self):
+        target = os.path.join(self.tmp, "densityrouter-f1")
+        os.environ["DISPATCH_STATE"] = target
+        code = project.main(["--heartbeat"])
+        self.assertEqual(code, 2)
+        self.assertFalse(os.path.exists(target))
+        self.assertEqual(project.main(["--nope"]), 2)
 
 
 if __name__ == "__main__":

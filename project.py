@@ -5,7 +5,16 @@ Reads YYYY-MM-DD.jsonl under DISPATCH_STATE/events, including archive months.
 Projects handoff, claim, dispatch, commit, block, done, error, revert, and rate.
 Skips usage, heartbeat, and every other kind. Tracks the last projected event
 in project-state.json so a later pass creates nothing. --rebuild creates any
-missing milestone row and does not delete rows. The Notion key comes from
+missing milestone row and does not delete rows.
+
+Scoreboard Last event and Event count are written from this ledger. A Notion
+rollup cannot name the latest related page, and the Agent Events relation is
+one-way, so a row is patched only when its pair changes.
+
+--heartbeat writes one stale Notes for Duet row after 30 minutes without a
+successful pass, and one recovered row when a later pass is fresh.
+--digest writes one Duet page per completed America/Regina day.
+--watch runs the heartbeat and then the digest. The Notion key comes from
 NOTION_TOKEN, which the intake unit loads with EnvironmentFile. Stdlib only.
 """
 
@@ -17,6 +26,7 @@ import json
 import os
 import re
 import sys
+from datetime import datetime, timedelta, timezone
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 os.environ.setdefault("DENSITYROUTER_CONFIG", os.path.join(ROOT, "densityrouter.config.example"))
@@ -34,7 +44,19 @@ MILESTONE_KINDS = (
 _MILESTONE = frozenset(MILESTONE_KINDS)
 _DB_TITLE = "Agent Events"
 _PARENT_PAGE = "433764ad-af6c-81a1-98c9-fcedf3649cff"
-_STATE_KEYS = ("last_hash", "last_id", "data_source_id", "database_id")
+_STATE_KEYS = (
+    "last_hash", "last_id", "data_source_id", "database_id",
+    "last_run", "stale_open", "stale_since", "columns_ready",
+    "rollups", "digests",
+)
+_STALE_AFTER_S = 30 * 60
+_DIGEST_LINES = 15
+_SECTIONS = (
+    ("handoff", "Handoffs"),
+    ("done", "Done"),
+    ("block", "Blocked"),
+    ("revert", "Reverted"),
+)
 _DAY = re.compile(r"^(\d{4}-\d{2}-\d{2})\.jsonl$")
 _MONTH = re.compile(r"^(\d{4}-\d{2})\.jsonl\.gz$")
 _AT = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?Z$")
@@ -477,6 +499,424 @@ def _remember(state, event):
     _save_state(state)
 
 
+def _now():
+    return datetime.now(timezone.utc)
+
+
+def _iso(moment):
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parse_utc(value):
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc)
+
+
+def _same_id(left, right):
+    def norm(value):
+        if not isinstance(value, str):
+            return ""
+        return value.replace("-", "").lower()
+
+    found = norm(left)
+    return bool(found) and found == norm(right)
+
+
+def _regina_zone():
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo("America/Regina")
+    except Exception:
+        return timezone(timedelta(hours=-6))
+
+
+def _regina_day(moment):
+    return moment.astimezone(_regina_zone()).date()
+
+
+def _day_ok(value):
+    if not isinstance(value, str) or len(value) != 10:
+        return False
+    try:
+        parsed = datetime.strptime(value, "%Y-%m-%d").date()
+    except ValueError:
+        return False
+    return parsed.isoformat() == value
+
+
+def _event_day(event):
+    moment = _parse_utc(event.get("at") if isinstance(event, dict) else "")
+    if moment is None:
+        return ""
+    day = _regina_day(moment).isoformat()
+    if not _day_ok(day):
+        return ""
+    return day
+
+
+def _load_rollups(state):
+    raw = state.get("rollups") or ""
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    cleaned = {}
+    for key, value in data.items():
+        if not isinstance(key, str) or not isinstance(value, dict):
+            continue
+        count = value.get("count")
+        last = value.get("last")
+        if type(count) is not int or count < 0 or not isinstance(last, str):
+            continue
+        cleaned[key] = {"count": count, "last": last}
+    return cleaned
+
+
+def _store_rollups(state, rollups):
+    state["rollups"] = json.dumps(
+        rollups, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+    )
+
+
+def _last_label(event):
+    kind = _public(event.get("kind"))
+    event_id = _event_id(event)
+    at = _notion_at(event.get("at"))
+    if not at:
+        at = _public(event.get("at"))
+    return _clip("%s %s %s" % (kind, event_id, at)).strip()
+
+
+def _rollup_map(rows):
+    """Milestone events only. Usage and heartbeat never enter the pair."""
+    grouped = {}
+    for index, event in enumerate(rows):
+        if event.get("kind") not in _MILESTONE:
+            continue
+        page_id = _scoreboard_id(event.get("task"))
+        if not page_id:
+            continue
+        slot = grouped.get(page_id)
+        if slot is None:
+            slot = {"count": 0, "last": "", "key": ""}
+            grouped[page_id] = slot
+        slot["count"] += 1
+        at = event.get("at") if isinstance(event.get("at"), str) else ""
+        key = "%s:%08d" % (at, index)
+        if key >= slot["key"]:
+            slot["key"] = key
+            slot["last"] = _last_label(event)
+    found = {}
+    for page_id, slot in grouped.items():
+        found[page_id] = {"count": slot["count"], "last": slot["last"]}
+    return found
+
+
+def _ensure_board_columns(state, force):
+    if state.get("columns_ready") == "yes" and not force:
+        return
+    source_id = intake._SCOREBOARD_ID
+    data = intake._request("GET", "/v1/data_sources/" + source_id, None)
+    props = data.get("properties") if isinstance(data, dict) else None
+    if not isinstance(props, dict):
+        raise intake.NotionError("Notion scoreboard schema missing")
+    missing = {}
+    if "Last event" not in props:
+        missing["Last event"] = {"rich_text": {}}
+    if "Event count" not in props:
+        missing["Event count"] = {"number": {"format": "number"}}
+    if missing:
+        intake._request("PATCH", "/v1/data_sources/" + source_id, {"properties": missing})
+    state["columns_ready"] = "yes"
+    _save_state(state)
+
+
+def _board_body(last, count):
+    return {
+        "properties": {
+            "Last event": _rich(last),
+            "Event count": {"number": count},
+        },
+    }
+
+
+def _write_board_row(page_id, last, count):
+    try:
+        intake._request("PATCH", "/v1/pages/" + page_id, _board_body(last, count))
+    except intake.NotionError as exc:
+        if _http_code(exc) != 400:
+            raise
+        return False
+    return True
+
+
+def _sync_rollups(state, rows):
+    """Patch changed scoreboard rows only. A steady pass makes no Notion call.
+
+    A rollup of the one-way Agent Events relation cannot sit on the scoreboard,
+    and no rollup function returns the latest related page. One patch carries
+    both fields, which is fewer calls than a query per event.
+    """
+    current = _rollup_map(rows)
+    saved = _load_rollups(state)
+    dirty = []
+    for page_id in sorted(current):
+        wanted = current[page_id]
+        if saved.get(page_id) == wanted:
+            continue
+        dirty.append((page_id, wanted))
+    if not dirty:
+        return
+    _ensure_board_columns(state, False)
+    for page_id, wanted in dirty:
+        wrote = _write_board_row(page_id, wanted["last"], wanted["count"])
+        if not wrote:
+            state["columns_ready"] = ""
+            _save_state(state)
+            _ensure_board_columns(state, True)
+            wrote = _write_board_row(page_id, wanted["last"], wanted["count"])
+            if not wrote:
+                raise intake.NotionError("Notion scoreboard row rejected")
+        saved[page_id] = {"count": wanted["count"], "last": wanted["last"]}
+        _store_rollups(state, saved)
+        _save_state(state)
+
+
+def _result_title(obj):
+    if not isinstance(obj, dict):
+        return ""
+    props = obj.get("properties") if isinstance(obj.get("properties"), dict) else {}
+    for key in ("Note", "title", "Title"):
+        block = props.get(key)
+        if isinstance(block, dict):
+            text = _plain_title({"title": block.get("title")})
+            if text:
+                return text
+    return _plain_title(obj)
+
+
+def _search_pages(query):
+    found = []
+    cursor = ""
+    for _round in range(4):
+        body = {
+            "query": query,
+            "filter": {"property": "object", "value": "page"},
+            "page_size": 10,
+        }
+        if cursor:
+            body["start_cursor"] = cursor
+        data = intake._request("POST", "/v1/search", body)
+        results = data.get("results") if isinstance(data.get("results"), list) else []
+        for obj in results:
+            if isinstance(obj, dict):
+                found.append(obj)
+        if not data.get("has_more"):
+            break
+        cursor = data.get("next_cursor")
+        if not isinstance(cursor, str) or not cursor:
+            break
+    return found
+
+
+def _note_exists(title):
+    for obj in _search_pages(title):
+        if _result_title(obj) != title:
+            continue
+        parent = obj.get("parent") if isinstance(obj.get("parent"), dict) else {}
+        if not parent:
+            return True
+        if parent.get("type") == "data_source_id" and _same_id(parent.get("data_source_id"), intake._NOTES_ID):
+            return True
+        if parent.get("type") == "database_id":
+            return True
+    return False
+
+
+def _ensure_note(title, details):
+    title = _clip(_public(title))
+    details = _clip(_public(details))
+    if not title or _note_exists(title):
+        return False
+    intake._request("POST", "/v1/pages", {
+        "parent": {"type": "data_source_id", "data_source_id": intake._NOTES_ID},
+        "properties": {
+            "Note": {"title": [{"type": "text", "text": {"content": title}}]},
+            "From": _rich("project.py"),
+            "Details": _rich(details),
+            "Status": {"status": {"name": "New"}},
+        },
+    })
+    return True
+
+
+def _stale_since(state, now):
+    """Empty when the last successful pass is younger than 30 minutes."""
+    last = _parse_utc(state.get("last_run") or "")
+    if last is None:
+        return "no projection has run"
+    if (now - last).total_seconds() >= _STALE_AFTER_S:
+        return _iso(last)
+    return ""
+
+
+def _saved_days(state):
+    found = []
+    for part in (state.get("digests") or "").split(","):
+        part = part.strip()
+        if _day_ok(part) and part not in found:
+            found.append(part)
+    return found
+
+
+def _due_days(rows, now):
+    today = _regina_day(now)
+    found = []
+    seen = set()
+    for event in rows:
+        day = _event_day(event)
+        if not day or day in seen:
+            continue
+        seen.add(day)
+        parsed = datetime.strptime(day, "%Y-%m-%d").date()
+        if parsed < today:
+            found.append(day)
+    found.sort()
+    return found
+
+
+def _line_for(event):
+    harness = _public(event.get("harness")) or "(none)"
+    summary = _public(event.get("summary"))
+    return _clip("%s %s %s" % (_event_id(event), harness, summary)).strip()
+
+
+def _section_text(label, rows):
+    lines = ["%s: %s" % (label, len(rows))]
+    shown = rows[:_DIGEST_LINES]
+    for event in shown:
+        lines.append("- " + _line_for(event))
+    extra = len(rows) - len(shown)
+    if extra:
+        lines.append("- and %s more" % extra)
+    return "\n".join(lines)
+
+
+def _usage_text(rows):
+    buckets = {}
+    order = []
+    for event in rows:
+        if event.get("kind") != "usage":
+            continue
+        name = _public(event.get("harness")) or "(none)"
+        slot = buckets.get(name)
+        if slot is None:
+            slot = {"events": 0, "tokens": 0, "cost": 0, "cost_float": False}
+            buckets[name] = slot
+            order.append(name)
+        slot["events"] += 1
+        tokens = event.get("tokens")
+        if type(tokens) is int:
+            slot["tokens"] += tokens
+        cost = event.get("cost")
+        if type(cost) is int and not slot["cost_float"]:
+            slot["cost"] += cost
+        elif type(cost) is float and cost == cost and cost not in (float("inf"), float("-inf")):
+            slot["cost"] = float(slot["cost"]) + cost
+            slot["cost_float"] = True
+    lines = ["Usage by harness: %s" % len(order)]
+    for name in order:
+        slot = buckets[name]
+        if slot["cost_float"]:
+            cost = ("%.4f" % slot["cost"]).rstrip("0").rstrip(".")
+        else:
+            cost = str(slot["cost"])
+        lines.append("- %s: %s events, tokens %s, cost %s" % (
+            name, slot["events"], slot["tokens"], cost,
+        ))
+    return "\n".join(lines)
+
+
+def _blocks(text):
+    blocks = []
+    current = ""
+    for line in text.split("\n"):
+        line = _public(line)
+        if len(line) > _TEXT_CAP:
+            line = line[:_TEXT_CAP]
+        extra = line if not current else current + "\n" + line
+        if current and len(extra) > 1800:
+            blocks.append(current)
+            current = line
+        else:
+            current = extra
+    if current:
+        blocks.append(current)
+    made = []
+    for piece in blocks:
+        if not piece:
+            continue
+        made.append({
+            "object": "block",
+            "type": "paragraph",
+            "paragraph": {"rich_text": [{"type": "text", "text": {"content": piece}}]},
+        })
+    return made
+
+
+def _digest_title(day):
+    return "Digest " + day
+
+
+def _digest_exists(title):
+    for obj in _search_pages(title):
+        if _result_title(obj) != title:
+            continue
+        parent = obj.get("parent") if isinstance(obj.get("parent"), dict) else {}
+        if not parent:
+            return True
+        if parent.get("type") == "page_id" and _same_id(parent.get("page_id"), _PARENT_PAGE):
+            return True
+    return False
+
+
+def _write_digest(day, rows):
+    title = _digest_title(day)
+    if _digest_exists(title):
+        return title
+    chosen = [event for event in rows if _event_day(event) == day]
+    parts = ["Regina day %s." % day]
+    for kind, label in _SECTIONS:
+        matched = [event for event in chosen if event.get("kind") == kind]
+        parts.append(_section_text(label, matched))
+    parts.append(_usage_text(chosen))
+    children = []
+    for part in parts:
+        children.extend(_blocks(part))
+    intake._request("POST", "/v1/pages", {
+        "parent": {"type": "page_id", "page_id": _PARENT_PAGE},
+        "properties": {
+            "title": {"title": [{"type": "text", "text": {"content": title}}]},
+        },
+        "children": children[:100],
+    })
+    return title
+
+
 def _project_locked(rebuild):
     state = _load_state()
     source_id = _ensure_source(state)
@@ -495,11 +935,55 @@ def _project_locked(rebuild):
                 _create_row(source_id, event)
                 created += 1
         _remember(state, event)
+    _sync_rollups(state, rows)
+    state["last_run"] = _iso(_now())
+    _save_state(state)
     return created
 
 
-def project(rebuild=False):
-    """Create missing milestone rows. Return how many new rows were created."""
+def _heartbeat_locked(now):
+    state = _load_state()
+    since = _stale_since(state, now)
+    if not since:
+        if state.get("stale_open") == "open":
+            origin = state.get("stale_since") or "an earlier outage"
+            title = "Scoreboard view recovered from %s" % origin
+            _ensure_note(title, "The projection caught up at %s." % _iso(now))
+            state["stale_open"] = ""
+            state["stale_since"] = ""
+            _save_state(state)
+            return "recovered"
+        return "ok"
+    if state.get("stale_open") == "open":
+        return "ok"
+    title = "Scoreboard view is stale since %s" % since
+    _ensure_note(title, "project.py has not completed for 30 minutes.")
+    state["stale_open"] = "open"
+    state["stale_since"] = since
+    _save_state(state)
+    return "stale"
+
+
+def _digest_locked(now):
+    state = _load_state()
+    try:
+        rows = _read_ledger()
+    except (OSError, UnicodeError, gzip.BadGzipFile) as exc:
+        raise RuntimeError("ledger read failed") from exc
+    written = _saved_days(state)
+    made = []
+    for day in _due_days(rows, now):
+        if day in written:
+            continue
+        title = _write_digest(day, rows)
+        written.append(day)
+        state["digests"] = ",".join(written)
+        _save_state(state)
+        made.append(title)
+    return made
+
+
+def _locked(fn):
     if not pin_state():
         raise RuntimeError("refusing densityrouter-f1 state")
     directory = events.state_dir()
@@ -508,19 +992,65 @@ def project(rebuild=False):
     with open(lock_path, "a+") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         try:
-            return _project_locked(rebuild)
+            return fn()
         finally:
             fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+
+def project(rebuild=False):
+    """Create missing milestone rows. Return how many new rows were created."""
+    return _locked(lambda: _project_locked(rebuild))
+
+
+def heartbeat(now=None):
+    """One stale note, then one recovered note. A second call adds nothing."""
+    moment = now or _now()
+    return _locked(lambda: _heartbeat_locked(moment))
+
+
+def digest(now=None):
+    """Write each completed Regina day once. Return the titles written."""
+    moment = now or _now()
+    return _locked(lambda: _digest_locked(moment))
+
+
+def watch(now=None):
+    """Heartbeat, then digest. The timer runs this and not the projection."""
+    moment = now or _now()
+    beat = heartbeat(moment)
+    titles = digest(moment)
+    return beat, titles
+
+
+def _report(command):
+    if command in ((), ("--rebuild",)):
+        created = project(rebuild=(command == ("--rebuild",)))
+        sys.stdout.write("projected %s\n" % created)
+        return
+    if command == ("--heartbeat",):
+        sys.stdout.write("heartbeat %s\n" % heartbeat())
+        return
+    if command == ("--digest",):
+        titles = digest()
+    else:
+        beat, titles = watch()
+        sys.stdout.write("heartbeat %s\n" % beat)
+    if not titles:
+        sys.stdout.write("digest none\n")
+        return
+    for title in titles:
+        sys.stdout.write("digest %s\n" % title)
 
 
 def main(argv=None):
     if argv is None:
         argv = sys.argv[1:]
-    if argv not in ([], ["--rebuild"]):
-        sys.stderr.write("usage: project.py [--rebuild]\n")
+    command = tuple(argv)
+    if command not in ((), ("--rebuild",), ("--heartbeat",), ("--digest",), ("--watch",)):
+        sys.stderr.write("usage: project.py [--rebuild|--heartbeat|--digest|--watch]\n")
         return 2
     try:
-        created = project(rebuild=(argv == ["--rebuild"]))
+        _report(command)
     except intake.NotionError as exc:
         sys.stderr.write(intake._scrub(str(exc)) + "\n")
         return 1
@@ -530,7 +1060,6 @@ def main(argv=None):
         if message.startswith("refusing"):
             return 2
         return 1
-    sys.stdout.write("projected %s\n" % created)
     return 0
 
 
