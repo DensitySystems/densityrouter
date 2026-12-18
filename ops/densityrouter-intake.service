@@ -8,3 +8,4 @@ Environment=DENSITYROUTER_CONFIG=/var/home/densify/agentic/projects/densityroute
 Environment=DISPATCH_STATE=/var/home/densify/agentic/projects/densityrouter-ws0/state
 EnvironmentFile=/var/home/densify/agentic/jobs/recollect-sync/recollect/.local/notion-sync/.env
 ExecStart=/usr/bin/python3 /var/home/densify/agentic/projects/densityrouter-ws0/intake.py --live
+ExecStartPost=/usr/bin/python3 /var/home/densify/agentic/projects/densityrouter-ws0/project.py
