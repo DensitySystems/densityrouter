@@ -4,6 +4,8 @@
 Listens on 127.0.0.1:8770. The official SDK mcp 2.3.0 renamed FastMCP to
 MCPServer. This process is that class. Streamable HTTP, stateless, JSON
 responses. The only route is /k/<key>/mcp. Nothing else is mounted.
+After the key gate, each tools/call resolves that key and checks one action.
+A denial is HTTP 403 and does not run the tool.
 
 No tool argument is executed as a command, a path, or an instruction.
 The MCP name stays lab-mcp so an existing connector sees the same server.
@@ -97,10 +99,63 @@ _verify_lock = threading.Lock()
 _verify_cache: dict[str, tuple[float, dict]] = {}
 _key_id_ctx: contextvars.ContextVar[str] = contextvars.ContextVar("lab_mcp_key_id", default="")
 _key_label_ctx: contextvars.ContextVar[str] = contextvars.ContextVar("lab_mcp_key_label", default="")
+_principal_ctx: contextvars.ContextVar[object] = contextvars.ContextVar("lab_mcp_principal", default=None)
 _auth_log = logging.getLogger("lab-mcp")
 _LABEL_MAX = 64
 _AUDIT_CODES = frozenset({"ok", "refused", "error", "rate_limited"})
 _TOOL_NAME_RE = re.compile(r"^[a-z_]{1,32}$")
+# One action per tool. router_dispatch and dispatch_row pick dry or live from dry_run.
+_TOOL_ACTIONS = {
+    "lab_status": "status.read",
+    "router_status": "status.read",
+    "scoreboard": "ledger.read",
+    "ledger": "ledger.read",
+    "reconcile": "ledger.read",
+    "relay_status": "ledger.read",
+    "notes_inbox": "ledger.read",
+    "job_status": "ledger.read",
+    "wake_grok": "wake",
+    "router_kill": "kill",
+    "relay_to_grok": "relay",
+}
+
+
+def _tool_action(name: object, arguments: object) -> str | None:
+    """The action for this call. dry_run false is dispatch.live. Any other flag is dry."""
+    if name in ("router_dispatch", "dispatch_row"):
+        flag = True
+        if isinstance(arguments, dict):
+            flag = arguments.get("dry_run", True)
+        if flag is False:
+            return "dispatch.live"
+        return "dispatch.dry"
+    if isinstance(name, str):
+        return _TOOL_ACTIONS.get(name)
+    return None
+
+
+def _perms():
+    root = str(_router_root())
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    import perms
+    return perms
+
+
+def _resolve_key(key: str):
+    """Principal or Denied. A bad permissions file is a denial, not a traceback."""
+    perms_mod = _perms()
+    try:
+        return perms_mod.resolve(key)
+    except perms_mod.PermissionsError:
+        return perms_mod.Denied(403, "permissions")
+
+
+def _decision_status(decision) -> int:
+    code = getattr(decision, "code", None)
+    if code in (401, 403, 503):
+        return int(code)
+    return 403
 
 
 def check_status(status: object) -> str:
@@ -264,7 +319,18 @@ def _caller_actor(tool: str) -> str:
 
 
 def _audit_actor(tool: str) -> str:
-    """Key label when verify sent one, otherwise the key id or the tool caller."""
+    """Set actor when the key resolved to one. Otherwise the label, key id, or tool caller.
+
+    A resolve denial has no set. That actor is unknown.
+    """
+    principal = _principal_ctx.get()
+    perms_mod = _perms()
+    if isinstance(principal, perms_mod.Principal):
+        actor = principal.actor
+        if isinstance(actor, str) and actor:
+            return actor
+    elif isinstance(principal, perms_mod.Denied):
+        return "unknown"
     label = _safe_label(_key_label_ctx.get())
     if label:
         return label
@@ -1604,8 +1670,72 @@ async def _empty(send, status: int) -> None:
     await send({"type": "http.response.body", "body": b""})
 
 
+def _collect_http(receive):
+    """Read the request body once. Stop before a later disconnect message."""
+
+    async def _read():
+        messages = []
+        while True:
+            message = await receive()
+            messages.append(message)
+            if message.get("type") != "http.request":
+                break
+            if not message.get("more_body"):
+                break
+        return messages
+
+    return _read()
+
+
+def _replay(messages):
+    pending = list(messages)
+
+    async def receive():
+        if pending:
+            return pending.pop(0)
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    return receive
+
+
+def _json_body(messages) -> object:
+    chunks = []
+    for message in messages:
+        if message.get("type") != "http.request":
+            continue
+        chunk = message.get("body") or b""
+        if chunk:
+            chunks.append(chunk)
+    if not chunks:
+        return None
+    try:
+        return json.loads(b"".join(chunks).decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError):
+        return None
+
+
+def _tools_call(payload: object):
+    """(name, arguments) for one tools/call object, or None when this is not that method."""
+    if not isinstance(payload, dict) or payload.get("method") != "tools/call":
+        return None
+    params = payload.get("params")
+    if not isinstance(params, dict):
+        params = {}
+    name = params.get("name")
+    arguments = params.get("arguments")
+    if not isinstance(name, str):
+        name = ""
+    if not isinstance(arguments, dict):
+        arguments = {}
+    return name, arguments
+
+
 class KeyGate:
-    """ASGI wrapper. Only /k/<service key>/mcp is forwarded, and only after verify."""
+    """ASGI wrapper. Only /k/<service key>/mcp is forwarded, and only after verify.
+
+    A tools/call then resolves the key and checks the tool action. Denied calls
+    return that status and do not run the tool. initialize and tools/list do not.
+    """
 
     def __init__(self, inner):
         self.inner = inner
@@ -1618,20 +1748,51 @@ class KeyGate:
         if match is None:
             await _empty(send, 404)
             return
-        status, key_id, label = admit(match.group(1))
+        presented = match.group(1)
+        status, key_id, label = admit(presented)
         if status != 200:
             await _empty(send, status)
             return
+        messages = await _collect_http(receive)
+        call = _tools_call(_json_body(messages))
+        bound = None
+        if call is not None:
+            name, arguments = call
+            perms_mod = _perms()
+            principal = _resolve_key(presented)
+            if isinstance(principal, perms_mod.Principal):
+                action = _tool_action(name, arguments)
+                if action is None:
+                    decision = perms_mod.Denied(403, "action")
+                else:
+                    decision = perms_mod.check(principal, action)
+            elif isinstance(principal, perms_mod.Denied):
+                decision = principal
+            else:
+                decision = perms_mod.Denied(403, "principal")
+            if not decision:
+                held = principal if isinstance(principal, (perms_mod.Principal, perms_mod.Denied)) else decision
+                token = _principal_ctx.set(held)
+                try:
+                    _emit_audit(name, arguments, "refused")
+                finally:
+                    _principal_ctx.reset(token)
+                await _empty(send, _decision_status(decision))
+                return
+            if isinstance(principal, perms_mod.Principal):
+                bound = principal
         rewritten = dict(scope)
         rewritten["path"] = "/mcp"
         rewritten["raw_path"] = b"/mcp"
         id_token = _key_id_ctx.set(key_id)
         label_token = _key_label_ctx.set(label)
+        principal_token = _principal_ctx.set(bound)
         try:
-            await self.inner(rewritten, receive, send)
+            await self.inner(rewritten, _replay(messages), send)
         finally:
             _key_id_ctx.reset(id_token)
             _key_label_ctx.reset(label_token)
+            _principal_ctx.reset(principal_token)
 
 
 def http_app():

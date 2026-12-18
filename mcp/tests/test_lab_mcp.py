@@ -2,7 +2,9 @@
 
 import hashlib
 import json
+import os
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -206,7 +208,41 @@ def test_tools_list_is_the_read_set(client):
     assert names == EIGHT
 
 
+def _bind_duet(monkeypatch, tmp_path):
+    """Point resolve at a temp duet set for TEST_KEY. The checkout .env is not the one read."""
+    config = tmp_path / "gate-config.json"
+    config.write_text('{"auth":{"mode":"env"}}\n', encoding="utf-8")
+    doc = {
+        "version": 1,
+        "sets": {
+            "duet": {
+                "actor": "duet",
+                "actions": ["status.read", "ledger.read", "wake", "kill", "relay", "dispatch.dry"],
+                "harnesses": [],
+                "repos": ["DensitySystems/densityrouter"],
+                "task_types": [],
+                "live": False,
+            }
+        },
+        "account_centre": {},
+    }
+    perms_path = tmp_path / "gate-permissions.json"
+    perms_path.write_text(json.dumps(doc), encoding="utf-8")
+    env_path = tmp_path / ".env"
+    fd = os.open(str(env_path), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write("DENSITYROUTER_KEY_DUET=%s\n" % TEST_KEY)
+    monkeypatch.setenv("DENSITYROUTER_CONFIG", str(config))
+    monkeypatch.setenv("DENSITYROUTER_PERMISSIONS", str(perms_path))
+    root = str(Path(__file__).resolve().parents[2])
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    import perms
+    perms._verify_cache.clear()
+
+
 def test_tools_call_refuses_a_bad_status(client, tmp_path, monkeypatch):
+    _bind_duet(monkeypatch, tmp_path)
     monkeypatch.setenv("LAB_MCP_STATE", str(tmp_path))
     response = client.post(
         "/k/%s/mcp" % TEST_KEY,
@@ -639,6 +675,7 @@ def test_notes_inbox_marks_untrusted_and_does_not_run_text(tmp_path, monkeypatch
 
 
 def test_tools_call_refuses_a_bad_sha(client, tmp_path, monkeypatch):
+    _bind_duet(monkeypatch, tmp_path)
     monkeypatch.setenv("LAB_MCP_STATE", str(tmp_path))
     monkeypatch.setenv("DISPATCH_STATE", str(tmp_path / "state"))
     response = client.post(
@@ -870,6 +907,7 @@ def test_each_call_appends_one_audit_line_without_raw_args(
     """Temp state. One new ledger line per call. No argument values and no key."""
     state = tmp_path / "state"
     server._rate_hits.clear()
+    _bind_duet(monkeypatch, tmp_path)
     _point_scratch(monkeypatch, tmp_path, state)
     (tmp_path / "GO-LEDGER.md").write_text("", encoding="utf-8")
     (tmp_path / "RUNS.tsv").write_text("", encoding="utf-8")
@@ -894,7 +932,7 @@ def test_each_call_appends_one_audit_line_without_raw_args(
     assert response.status_code == 200
     assert TEST_KEY not in response.text
     first = _one_audit(state, "router_kill", "ok", {}, (TEST_KEY, TEST_ID))
-    assert first["actor"] == "ring one"
+    assert first["actor"] == "duet"
 
     raw = "raw-arg-value-not-for-the-ledger"
     id_token = server._key_id_ctx.set(TEST_ID)
