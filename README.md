@@ -112,7 +112,7 @@ cp .env.example .env
 chmod 0600 .env
 ```
 
-Generate each value locally. The command is in `.env.example`. Pass the value as `DENSITYROUTER_KEY` to `resolve`. No key uses the built-in `local` set: `dispatch.dry`, `ledger.read`, and `status.read` only. `.env` must be mode `0600`. Do not commit `.env` or `permissions.json`.
+Generate each value locally. The command is in `.env.example`. `dispatch`, `live`, and `events.py emit` read `DENSITYROUTER_KEY` once and call the check. No key and no permissions file use the built-in `local` set: `dispatch.dry`, `ledger.read`, and `status.read` only, so the hello dry-run still exits 0. A permissions file uses that file's `local` set when no key is set. `.env` must be mode `0600`. Do not commit `.env` or `permissions.json`.
 
 ## Where to read next
 

@@ -716,6 +716,17 @@ def packet_select(text):
             harness = val
     return effort, harness
 
+_REPO_RE = re.compile(
+    r"(?im)^[ \t]*(?:\d+\.[ \t]*)?\**Repo\**[ \t]*:[ \t]*(?P<val>\S+)")
+
+def packet_repo(text):
+    """First Repo token, or None when the packet has no Repo line."""
+    match = _REPO_RE.search(text or "")
+    if not match:
+        return None
+    val = match.group("val").strip().strip("*_`\"'")
+    return val or None
+
 def packet_run(text):
     """First non-blank Run token, or None. Blank does not block a later Run line.
     A live.py command line is not a Run line."""
@@ -805,6 +816,73 @@ def router_actor(flag=None, env=None):
     if isinstance(val, str) and val.strip() != "":
         return val.strip()
     return ""
+
+def presented_key(env=None):
+    """DENSITYROUTER_KEY for this command. Blank is no key. The value is not logged."""
+    e = os.environ if env is None else env
+    raw = e.get("DENSITYROUTER_KEY") if hasattr(e, "get") else None
+    if isinstance(raw, str) and raw.strip() != "":
+        return raw.strip()
+    return None
+
+def resolve_command(env=None):
+    """One resolve for the command. A bad permissions file is a denial, not a traceback."""
+    import perms
+    try:
+        return perms.resolve(presented_key(env))
+    except perms.PermissionsError:
+        return perms.Denied(None, "permissions")
+
+def permissions_file_present():
+    """True when load_sets would read a file. A missing path is the built-in local set."""
+    import perms
+    chosen = os.environ.get(perms.PERMISSIONS_ENV) or ""
+    if not chosen:
+        chosen = os.path.join(perms._base_dir(), "permissions.json")
+    return os.path.isfile(chosen)
+
+def claimed_actor(flag=None, env=None):
+    """Actor the caller asked for. Empty is None so a missing flag is not a mismatch."""
+    asked = router_actor(flag, env)
+    return asked or None
+
+def bound_actor(principal, flag=None, env=None):
+    """Keyed sets use the set actor. Set local keeps --actor and DENSITYROUTER_ACTOR.
+
+    A resolve denial has no set. The event actor is unknown, including a 401.
+    """
+    import perms
+    if not isinstance(principal, perms.Principal):
+        return "unknown"
+    if (not principal.keyed) or principal.name == "local" or principal.actor is None:
+        return router_actor(flag, env)
+    return principal.actor
+
+def denial_applies(principal, decision, action):
+    """Apply a denial for a key, a permissions file, or an action the set names.
+
+    No key and no permissions file uses the built-in local set. That set allows
+    dispatch.dry, so the README hello dry-run still exits 0. It does not name
+    dispatch.live or events.emit. Those denials wait for a file or a key so the
+    existing suite keeps today's path.
+    """
+    import perms
+    if isinstance(principal, perms.Denied):
+        return True
+    if not isinstance(decision, perms.Denied):
+        return False
+    if not isinstance(principal, perms.Principal):
+        return True
+    if principal.keyed or permissions_file_present() or action in principal.actions:
+        return True
+    return False
+
+def perm_status(decision):
+    import perms
+    reason = decision.reason if isinstance(decision, perms.Denied) else ""
+    if not reason:
+        reason = "denied"
+    return "perm_denied:" + reason
 
 def append_router_event(run_id, kind, status, summary, state_dir=None, harness="", effort="", packet_sha12="", actor=""):
     """Append one event under state_dir/events. actor, harness, effort, and packet_sha12 are stored on the row."""
@@ -1549,7 +1627,23 @@ def main():
         print("PRECEDENCE: hard rules -> score -> fallback (tie/unknown only)")
         print(json.dumps(r, indent=1))
     elif x.cmd == "dispatch":
-        ok, out, hits = dry_run(x.packet, x.ledger, x.runs, capmap, caps, x.usage_dir, actor=router_actor(x.actor))
+        import perms
+        principal = resolve_command()
+        actor = bound_actor(principal, x.actor)
+        if isinstance(principal, perms.Principal):
+            decision = perms.check(principal, "dispatch.dry", actor=claimed_actor(x.actor))
+        else:
+            decision = principal
+        if denial_applies(principal, decision, "dispatch.dry"):
+            status = perm_status(decision)
+            run_id, sha12 = _peek_run_sha(x.packet)
+            summary = format_event_summary(False, status)
+            append_router_event(
+                run_id, "block", status, summary, packet_sha12=sha12, actor=actor,
+            )
+            print(json.dumps({"handoff": {"status": status, "packet": x.packet}}, indent=1))
+            sys.exit(2)
+        ok, out, hits = dry_run(x.packet, x.ledger, x.runs, capmap, caps, x.usage_dir, actor=actor)
         if out["route"]["phase1"]: print(PHASE1_NOTE)
         print(json.dumps(out, indent=1)); print(f"redaction_hits={hits}")
         sys.exit(0 if ok else 2)

@@ -11,6 +11,7 @@ import argparse, json, os, re, sys, time
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import dispatcher as D
+import perms
 
 # C1: an uncallable harness walks on. NOT_DISPATCHED stays out of D.WALK_STATUSES so a pin does not walk it.
 LIVE_WALK = D.WALK_STATUSES | {"NOT_DISPATCHED"}
@@ -190,6 +191,36 @@ def run(packet, ledger, runs, capmap, caps, udir=None, env=None, call_fn=None, p
     out["mode"] = "live" if live_enabled(env) else "offline"
     with open(packet) as f:
         text = f.read()
+    # One check before a pin refusal or any send. The key is resolved once.
+    picked = pin.strip() if isinstance(pin, str) and pin.strip() else ""
+    if not picked:
+        picked = _manual_harness((out or {}).get("route"), text) or ""
+    if not picked:
+        picked = out["handoff"].get("would_send_to") or ""
+    task_type = (out.get("route") or {}).get("task_type") or D.classify(text)
+    repo = D.packet_repo(text)
+    principal = D.resolve_command(env)
+    if isinstance(principal, perms.Principal):
+        decision = perms.check(
+            principal, "dispatch.live",
+            harness=picked or None,
+            repo=repo,
+            task_type=task_type or None,
+            actor=D.claimed_actor(actor, env),
+        )
+    else:
+        decision = principal
+    bound = D.bound_actor(principal, actor, env)
+    if D.denial_applies(principal, decision, "dispatch.live"):
+        status = D.perm_status(decision)
+        out["handoff"]["status"] = status
+        denied = D.run_bits(
+            text, out.get("route"), picked, bool(pin),
+            (out["handoff"].get("packet_sha") or "")[:12],
+        )
+        _emit_bits(denied, "block", status, state_dir, tail=True, actor=bound)
+        return 2, out
+    actor = bound
     if pin is not None:
         pok, why = check_pin(out, pin)
         if not pok:

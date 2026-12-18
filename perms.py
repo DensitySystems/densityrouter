@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Permission sets and the key check. Stdlib only. Not wired into the router.
+"""Permission sets and the key check. Stdlib only.
+
+dispatch, live, and events emit resolve DENSITYROUTER_KEY once and call check.
+
 
 resolve with no key returns the local set and does not open .env or the network.
 auth.mode env reads a 0600 .env. An unknown key is Denied(401). A .env whose

@@ -720,11 +720,32 @@ def _cmd_emit(args):
     if args.kind not in KINDS:
         print("unknown kind", file=sys.stderr)
         return 1
+    import perms
+    principal = dispatcher.resolve_command()
+    actor = dispatcher.bound_actor(principal, args.actor)
+    if isinstance(principal, perms.Principal):
+        decision = perms.check(
+            principal, "events.emit", actor=dispatcher.claimed_actor(args.actor),
+        )
+    else:
+        decision = principal
+    if dispatcher.denial_applies(principal, decision, "events.emit"):
+        status = dispatcher.perm_status(decision)
+        summary = dispatcher.format_event_summary(False, status)
+        try:
+            append_event(
+                args.run, "block", actor=actor, status=status, summary=summary,
+                harness=args.harness,
+            )
+        except Exception:
+            print("warning: event write failed", file=sys.stderr)
+        print(status, file=sys.stderr)
+        return 2
     try:
         event = append_event(
             args.run,
             args.kind,
-            actor=args.actor,
+            actor=actor,
             task=args.task,
             status=args.status,
             repo=args.repo,
