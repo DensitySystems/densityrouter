@@ -232,8 +232,7 @@ def _emit_tool_event(tool: str) -> None:
     if not os.environ.get("DISPATCH_STATE", "").strip():
         return
     try:
-        events_mod = _events_mod()
-        events_mod.append_event(
+        _ledger_io().append(
             "run-" + secrets.token_hex(8),
             "status",
             actor=_caller_actor(tool),
@@ -553,35 +552,16 @@ def _import_router(root: Path):
 
 def _ledger_rows(root: Path, run_id: str | None, n: int) -> list[dict]:
     events_mod, panel_mod = _import_router(root)
-    directory = events_mod.events_dir()
     rows = []
-    if os.path.isdir(directory):
-        names = sorted(
-            name for name in os.listdir(directory) if re.fullmatch(r"\d{4}-\d{2}-\d{2}\.jsonl", name)
-        )
-        for name in names:
-            with open(os.path.join(directory, name), encoding="utf-8") as handle:
-                for line in handle:
-                    text = line.strip()
-                    if not text:
-                        continue
-                    try:
-                        item = json.loads(text)
-                    except json.JSONDecodeError:
-                        continue
-                    if not isinstance(item, dict):
-                        continue
-                    rid = panel_mod._text(item.get("run_id"))
-                    if run_id is not None and rid != run_id:
-                        continue
-                    rows.append({
-                        "run_id": rid,
-                        "kind": panel_mod._text(item.get("kind")),
-                        "actor": panel_mod._text(item.get("actor")),
-                        "status": panel_mod._text(item.get("status")),
-                        "summary": events_mod.clean_summary(item.get("summary")),
-                        "at": panel_mod._text(item.get("at")),
-                    })
+    for item in _ledger_io().read_events(run_id=run_id):
+        rows.append({
+            "run_id": panel_mod._text(item.get("run_id")),
+            "kind": panel_mod._text(item.get("kind")),
+            "actor": panel_mod._text(item.get("actor")),
+            "status": panel_mod._text(item.get("status")),
+            "summary": events_mod.clean_summary(item.get("summary")),
+            "at": panel_mod._text(item.get("at")),
+        })
     rows.sort(key=lambda row: row.get("at") or "", reverse=True)
     return rows[:n]
 
@@ -784,11 +764,7 @@ def _mark_wake(now: float) -> None:
 
 def _emit_handoff() -> None:
     """One handoff on the router events ledger. Actor is duet. Does not write GO, LIVE, or KILL."""
-    root = str(_router_root())
-    if root not in sys.path:
-        sys.path.insert(0, root)
-    import events as events_mod
-    events_mod.append_event(
+    _ledger_io().append(
         "run-" + secrets.token_hex(8),
         "handoff",
         actor="duet",
@@ -876,40 +852,23 @@ def _packet_for_sha(sha12: str) -> Path:
     raise ToolError("refused")
 
 
-def _event_sizes(state: Path) -> dict[str, int]:
-    events = state / "events"
-    sizes: dict[str, int] = {}
-    if not events.is_dir():
-        return sizes
-    for path in events.iterdir():
-        if path.is_file() and path.name.endswith(".jsonl"):
-            sizes[path.name] = path.stat().st_size
-    return sizes
+def _seen_ids() -> set[str]:
+    """Ids already on the file ledger. A later read treats these as old."""
+    found: set[str] = set()
+    for item in _ledger_io().read_events():
+        event_id = item.get("id")
+        if isinstance(event_id, str) and event_id:
+            found.add(event_id)
+    return found
 
 
-def _new_events(state: Path, sizes: dict[str, int]) -> list[dict]:
-    events = state / "events"
+def _events_after(seen: set[str]) -> list[dict]:
+    """Rows appended after seen. The read goes through ledger_io only."""
     rows: list[dict] = []
-    if not events.is_dir():
-        return rows
-    names = set(sizes)
-    names.update(path.name for path in events.glob("*.jsonl"))
-    for name in sorted(names):
-        path = events / name
-        if not path.is_file():
-            continue
-        data = path.read_bytes()
-        chunk = data[sizes.get(name, 0):]
-        for line in chunk.decode("utf-8").splitlines():
-            text = line.strip()
-            if not text:
-                continue
-            try:
-                item = json.loads(text)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(item, dict):
-                rows.append(item)
+    for item in _ledger_io().read_events():
+        event_id = item.get("id")
+        if isinstance(event_id, str) and event_id and event_id not in seen:
+            rows.append(item)
     return rows
 
 
@@ -965,7 +924,7 @@ def _router_dispatch(sha12: str, dry_run: bool) -> dict:
     runs = _runs_path()
     if not ledger.is_file() or not runs.is_file():
         raise ToolError("refused")
-    before = _event_sizes(state)
+    before = _seen_ids()
     command = _dispatch_command(packet, ledger, runs, dry_run, state)
     try:
         proc = subprocess.run(
@@ -977,7 +936,7 @@ def _router_dispatch(sha12: str, dry_run: bool) -> dict:
         )
     except (OSError, subprocess.TimeoutExpired):
         raise ToolError("dispatch failed") from None
-    rows = _new_events(state, before)
+    rows = _events_after(before)
     dispatch_rows = [
         row for row in rows if row.get("kind") == "dispatch" and row.get("actor") == "duet"
     ]
@@ -1050,8 +1009,7 @@ def _emit_relay_event(run_id: str, kind: str, status: str, summary: str, commit:
     """One hop. Actor is grokbot. The summary is a fixed line, not row text."""
     if not os.environ.get("DISPATCH_STATE", "").strip():
         return
-    events_mod = _events_mod()
-    events_mod.append_event(
+    _ledger_io().append(
         run_id,
         kind,
         actor="grokbot",
@@ -1117,34 +1075,17 @@ def _claim_scoreboard(row: dict) -> None:
 
 def _run_events(run_id: str) -> list[dict]:
     events_mod = _events_mod()
-    directory = events_mod.events_dir()
     rows: list[dict] = []
-    if not os.path.isdir(directory):
-        return rows
-    names = sorted(
-        name for name in os.listdir(directory) if re.fullmatch(r"\d{4}-\d{2}-\d{2}\.jsonl", name)
-    )
-    for name in names:
-        with open(os.path.join(directory, name), encoding="utf-8") as handle:
-            for line in handle:
-                text = line.strip()
-                if not text:
-                    continue
-                try:
-                    item = json.loads(text)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(item, dict) or str(item.get("run_id") or "") != run_id:
-                    continue
-                rows.append({
-                    "run_id": run_id,
-                    "kind": str(item.get("kind") or ""),
-                    "actor": str(item.get("actor") or ""),
-                    "status": str(item.get("status") or ""),
-                    "commit": _scrub(str(item.get("commit") or ""))[:80],
-                    "summary": events_mod.clean_summary(item.get("summary")),
-                    "at": str(item.get("at") or ""),
-                })
+    for item in _ledger_io().read_events(run_id=run_id):
+        rows.append({
+            "run_id": run_id,
+            "kind": str(item.get("kind") or ""),
+            "actor": str(item.get("actor") or ""),
+            "status": str(item.get("status") or ""),
+            "commit": _scrub(str(item.get("commit") or ""))[:80],
+            "summary": events_mod.clean_summary(item.get("summary")),
+            "at": str(item.get("at") or ""),
+        })
     rows.sort(key=lambda item: item.get("at") or "", reverse=True)
     return rows[:100]
 
@@ -1250,7 +1191,7 @@ def _dispatch_row(run_id: str, dry_run: bool) -> dict:
         raise ToolError("refused")
     _claim_scoreboard(row)
     _emit_relay_event(run_id, "claim", "ok", "dispatch_row claim")
-    before = _event_sizes(state)
+    before = _seen_ids()
     command = _dispatch_command(path, ledger, runs, True, state, actor="grokbot")
     try:
         proc = subprocess.run(
@@ -1265,7 +1206,7 @@ def _dispatch_row(run_id: str, dry_run: bool) -> dict:
     except OSError:
         return _silence_body(run_id, None)
     fresh = [
-        item for item in _new_events(state, before)
+        item for item in _events_after(before)
         if str(item.get("run_id") or "") == run_id
         and str(item.get("actor") or "") == "grokbot"
         and item.get("kind") in ("dispatch", "block", "done", "error")
@@ -1328,6 +1269,14 @@ def job_status(run_id: str) -> str:
     return _guard("job_status", {"run_id": run_id}, run)
 
 
+def _ledger_io():
+    root = str(_router_root())
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    import ledger_io
+    return ledger_io
+
+
 def _events_mod():
     root = str(_router_root())
     if root not in sys.path:
@@ -1366,8 +1315,7 @@ def _relay_take_slot() -> bool:
 
 def _emit_relay(row_id: str) -> None:
     """One handoff. Actor is grokbot. Does not write Notion, GO, LIVE, or KILL."""
-    events_mod = _events_mod()
-    events_mod.append_event(
+    _ledger_io().append(
         "run-" + secrets.token_hex(8),
         "handoff",
         actor="grokbot",
@@ -1395,33 +1343,16 @@ def _relay_to_grok(row_id: str, dry_run: bool) -> dict:
 
 def _relay_events(row_id: str) -> list[dict]:
     events_mod = _events_mod()
-    directory = events_mod.events_dir()
     rows: list[dict] = []
-    if not os.path.isdir(directory):
-        return rows
-    names = sorted(
-        name for name in os.listdir(directory) if re.fullmatch(r"\d{4}-\d{2}-\d{2}\.jsonl", name)
-    )
-    for name in names:
-        with open(os.path.join(directory, name), encoding="utf-8") as handle:
-            for line in handle:
-                text = line.strip()
-                if not text:
-                    continue
-                try:
-                    item = json.loads(text)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(item, dict) or item.get("packet_sha12") != row_id:
-                    continue
-                rows.append({
-                    "at": str(item.get("at") or ""),
-                    "kind": str(item.get("kind") or ""),
-                    "actor": str(item.get("actor") or ""),
-                    "status": str(item.get("status") or ""),
-                    "packet_sha12": row_id,
-                    "summary": events_mod.clean_summary(item.get("summary")),
-                })
+    for item in _ledger_io().read_events(packet_sha12=row_id):
+        rows.append({
+            "at": str(item.get("at") or ""),
+            "kind": str(item.get("kind") or ""),
+            "actor": str(item.get("actor") or ""),
+            "status": str(item.get("status") or ""),
+            "packet_sha12": row_id,
+            "summary": events_mod.clean_summary(item.get("summary")),
+        })
     rows.sort(key=lambda row: row.get("at") or "", reverse=True)
     return rows[:20]
 
