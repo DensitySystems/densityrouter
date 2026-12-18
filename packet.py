@@ -5,7 +5,6 @@ Writes the markdown and returns it. Does not load the live module, set a live
 flag, spawn a process, or create state/LIVE.
 """
 import os, re, secrets, sys
-from datetime import datetime, timezone
 
 _NTN = re.compile(r"ntn_[A-Za-z0-9_\-]+")
 _BEARER = re.compile(r"(?i)bearer\s+\S+")
@@ -73,8 +72,8 @@ def _pick(row, key):
 
 
 def _new_run():
-    now = datetime.now(timezone.utc)
-    return now.strftime("%Y%m%dT%H%M%S%fZ") + "-" + secrets.token_hex(4)
+    """run- plus 16 hex. Same shape intake stores and the ledger tool accepts."""
+    return "run-" + secrets.token_hex(8)
 
 
 def _run_of(row, secrets_list):
@@ -153,7 +152,11 @@ def find_row(run_id):
 
 
 def build_packet(row, path):
-    """Write the packet at path. Return text, path, command, and run. Do not run it."""
+    """Write the packet at path. Return text, path, and run. Do not run it.
+
+    The old interpreter line is not written. A runs file names the packet
+    file; a live.py command in the body is not that name.
+    """
     if not isinstance(row, dict):
         raise TypeError("row must be a dict")
     secrets_list = _secret_values()
@@ -162,8 +165,6 @@ def build_packet(row, path):
     run = _run_of(row, secrets_list)
     acceptance = _one_line(_scrub(_pick(row, "Acceptance criteria"), secrets_list))
     harness = _one_line(_scrub(_pick(row, "Harness"), secrets_list))
-    shown = _one_line(_scrub(path, secrets_list))
-    command = "python3 live.py %s --run %s" % (shown, run)
     lines = [
         "Objective: %s" % task,
         "Repo: %s" % repo,
@@ -174,14 +175,13 @@ def build_packet(row, path):
     if harness:
         lines.append("Harness: %s" % harness)
     lines.append("Work in: %s" % _one_line(_scrub(work_in(), secrets_list)))
-    lines.append(command)
     text = "\n".join(lines) + "\n"
     parent = os.path.dirname(path)
     if parent:
         os.makedirs(parent, exist_ok=True)
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(text)
-    return {"text": text, "path": path, "command": command, "run": run}
+    return {"text": text, "path": path, "run": run}
 
 
 def main(argv=None):

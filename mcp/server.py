@@ -46,6 +46,10 @@ SCOREBOARD_DB = "433764ad-af6c-81c3-8527-c150e882e451"
 PANEL_URL = "http://127.0.0.1:8941/api/events"
 
 RUN_ID_RE = re.compile(r"^run-[0-9a-f]{16}$")
+DISPATCH_RUN_RE = re.compile(r"^run-[a-z0-9-]{8,64}$")
+PAGE_ID_RE = re.compile(
+    r"^(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+)
 STATUSES = frozenset({
     "open",
     "Ready",
@@ -118,6 +122,19 @@ def check_run_id(run_id: object) -> str | None:
     return run_id
 
 
+def check_dispatch_run_id(run_id: object) -> str:
+    """Refuse anything that is not run-[a-z0-9-]{8,64} and run- plus 16 hex.
+
+    The loose pattern is the relay argument. The 16-hex form is the one
+    ledger() and intake already store. Both have to match.
+    """
+    if not isinstance(run_id, str) or DISPATCH_RUN_RE.fullmatch(run_id) is None:
+        raise ToolError("refused")
+    if RUN_ID_RE.fullmatch(run_id) is None:
+        raise ToolError("refused")
+    return run_id
+
+
 def check_sha12(packet_sha12: object) -> str:
     """Refuse anything that is not exactly 12 lowercase hex digits."""
     if not isinstance(packet_sha12, str) or SHA12_RE.fullmatch(packet_sha12) is None:
@@ -182,7 +199,13 @@ def _log(tool: str, arguments: dict, code: str) -> None:
 
 
 # These three already append their own router event on an accepted call.
-_OWN_EVENT = frozenset({"wake_grok", "router_dispatch", "relay_to_grok"})
+_OWN_EVENT = frozenset({
+    "wake_grok",
+    "router_dispatch",
+    "relay_to_grok",
+    "dispatch_row",
+    "job_status",
+})
 _GROKBOT_TOOLS = frozenset({"relay_to_grok", "relay_status", "notes_inbox"})
 
 
@@ -890,19 +913,27 @@ def _new_events(state: Path, sizes: dict[str, int]) -> list[dict]:
     return rows
 
 
-def _dispatch_command(packet: Path, ledger: Path, runs: Path, dry_run: bool, state: Path) -> list[str]:
+def _dispatch_command(
+    packet: Path,
+    ledger: Path,
+    runs: Path,
+    dry_run: bool,
+    state: Path,
+    actor: str = "duet",
+) -> list[str]:
     """Fixed argv. dry_run true cannot send. dry_run false is the live entry and is not used by tests."""
+    who = actor if actor in ("duet", "grokbot") else "duet"
     if dry_run:
         inner = [
             "python3", "dispatcher.py", "dispatch", str(packet),
             "--dry-run", "--ledger", str(ledger), "--runs", str(runs),
-            "--actor", "duet",
+            "--actor", who,
         ]
     else:
         inner = [
             "python3", "dispatcher.py", "live", str(packet),
             "--ledger", str(ledger), "--runs", str(runs),
-            "--actor", "duet",
+            "--actor", who,
         ]
     kill = _kill_path(state)
     return [
@@ -982,6 +1013,319 @@ def router_dispatch(packet_sha12: str, dry_run: bool = True) -> str:
         flag = check_dry_run(dry_run)
         return json.dumps(_router_dispatch(sha12, flag))
     return _guard("router_dispatch", {"packet_sha12": packet_sha12, "dry_run": dry_run}, run)
+
+
+def _packet_mod():
+    root = str(_router_root())
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    import packet as packet_mod
+    return packet_mod
+
+
+def _dispatcher_mod():
+    root = str(_router_root())
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    import dispatcher as dispatcher_mod
+    return dispatcher_mod
+
+
+def _intake_mod():
+    root = str(_router_root())
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    import intake
+    return intake
+
+
+def _require_scratch_state() -> Path:
+    """Relay writes only when DISPATCH_STATE is set, so the real ledger stays put."""
+    if not os.environ.get("DISPATCH_STATE", "").strip():
+        raise ToolError("refused")
+    return _router_state_dir()
+
+
+def _emit_relay_event(run_id: str, kind: str, status: str, summary: str, commit: str = "") -> None:
+    """One hop. Actor is grokbot. The summary is a fixed line, not row text."""
+    if not os.environ.get("DISPATCH_STATE", "").strip():
+        return
+    events_mod = _events_mod()
+    events_mod.append_event(
+        run_id,
+        kind,
+        actor="grokbot",
+        status=status,
+        commit=commit,
+        summary=summary,
+    )
+
+
+def _row_for_run(run_id: str) -> dict:
+    try:
+        row = _packet_mod().find_row(run_id)
+    except Exception:
+        raise ToolError("refused") from None
+    if not isinstance(row, dict):
+        raise ToolError("refused")
+    return row
+
+
+def _ready_grok(row: dict) -> None:
+    task = row.get("Task")
+    if not isinstance(task, str) or not task.startswith("[Grok]"):
+        raise ToolError("refused")
+    if row.get("Status") != "Ready":
+        raise ToolError("refused")
+
+
+def _packet_path(run_id: str) -> Path:
+    folder = _packets_dir().resolve()
+    folder.mkdir(parents=True, exist_ok=True)
+    path = (folder / ("PACKET-" + run_id + ".md")).resolve()
+    path.relative_to(folder)
+    return path
+
+
+def _on_go_ledger(packet: Path, ledger: Path) -> bool:
+    if not ledger.is_file() or not packet.is_file():
+        return False
+    sha12 = hashlib.sha256(packet.read_bytes()).hexdigest()[:12]
+    try:
+        line_no, _text = _dispatcher_mod().find_go(str(ledger), sha12, packet.name)
+    except OSError:
+        return False
+    return bool(line_no)
+
+
+def _claim_scoreboard(row: dict) -> None:
+    """Set Claimed by to grokbot. A different claimant is refused. No other field is copied."""
+    claimed = row.get("Claimed by")
+    if isinstance(claimed, str) and claimed.strip() and claimed.strip() != "grokbot":
+        raise ToolError("refused")
+    page_id = str(row.get("page id") or "").strip()
+    if PAGE_ID_RE.fullmatch(page_id) is None:
+        raise ToolError("refused")
+    intake = _intake_mod()
+    intake._request("PATCH", "/v1/pages/" + page_id, {
+        "properties": {
+            "Claimed by": {"rich_text": [{"type": "text", "text": {"content": "grokbot"}}]},
+            "Status": {"status": {"name": "Claimed"}},
+        },
+    })
+
+
+def _run_events(run_id: str) -> list[dict]:
+    events_mod = _events_mod()
+    directory = events_mod.events_dir()
+    rows: list[dict] = []
+    if not os.path.isdir(directory):
+        return rows
+    names = sorted(
+        name for name in os.listdir(directory) if re.fullmatch(r"\d{4}-\d{2}-\d{2}\.jsonl", name)
+    )
+    for name in names:
+        with open(os.path.join(directory, name), encoding="utf-8") as handle:
+            for line in handle:
+                text = line.strip()
+                if not text:
+                    continue
+                try:
+                    item = json.loads(text)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(item, dict) or str(item.get("run_id") or "") != run_id:
+                    continue
+                rows.append({
+                    "run_id": run_id,
+                    "kind": str(item.get("kind") or ""),
+                    "actor": str(item.get("actor") or ""),
+                    "status": str(item.get("status") or ""),
+                    "commit": _scrub(str(item.get("commit") or ""))[:80],
+                    "summary": events_mod.clean_summary(item.get("summary")),
+                    "at": str(item.get("at") or ""),
+                })
+    rows.sort(key=lambda item: item.get("at") or "", reverse=True)
+    return rows[:100]
+
+
+def _note_marker(run_id: str) -> Path:
+    return _router_state_dir() / "relay-notes" / run_id
+
+
+def _needs_note(events: list[dict], row: dict) -> bool:
+    if any(item.get("kind") in ("done", "block") for item in events):
+        return True
+    return str(row.get("Status") or "") in ("Done", "Blocked")
+
+
+def _note_detail(run_id: str, events: list[dict], row: dict) -> str:
+    commit = ""
+    reason = ""
+    for item in reversed(events):
+        if item.get("kind") == "done" and not commit:
+            commit = str(item.get("commit") or "")
+        if item.get("kind") == "block" and not reason:
+            reason = str(item.get("status") or item.get("summary") or "")
+    if not reason and str(row.get("Status") or "") in ("Done", "Blocked"):
+        reason = str(row.get("Status"))
+    commit = _scrub(commit)[:80]
+    reason = _scrub(reason)[:200]
+    if commit:
+        return "Run ID %s commit %s" % (run_id, commit)
+    return "Run ID %s reason %s" % (run_id, reason or "unspecified")
+
+
+def _post_duet_note(run_id: str, detail: str) -> None:
+    """One Notes for Duet page. From is grokbot. The body is the run id and commit or reason."""
+    intake = _intake_mod()
+    intake._request("POST", "/v1/pages", {
+        "parent": {"type": "data_source_id", "data_source_id": intake._NOTES_ID},
+        "properties": {
+            "Note": {"title": [{"type": "text", "text": {"content": "Run %s" % run_id}}]},
+            "From": {"rich_text": [{"type": "text", "text": {"content": "grokbot"}}]},
+            "Details": {"rich_text": [{"type": "text", "text": {"content": detail[:1900]}}]},
+            "Status": {"status": {"name": "New"}},
+        },
+    })
+
+
+def _note_once(run_id: str, events: list[dict], row: dict) -> bool:
+    """Write the note at most once. Returns True only when this call wrote it."""
+    if not _needs_note(events, row):
+        return False
+    if not os.environ.get("DISPATCH_STATE", "").strip():
+        return False
+    marker = _note_marker(run_id)
+    if marker.is_file():
+        return False
+    detail = _note_detail(run_id, events, row)
+    try:
+        _post_duet_note(run_id, detail)
+    except Exception:
+        raise ToolError("refused") from None
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(detail + "\n", encoding="utf-8")
+    os.chmod(marker, 0o600)
+    _emit_relay_event(run_id, "note", "ok", "job_status note")
+    return True
+
+
+def _silence_body(run_id: str, exit_code: int | None) -> dict:
+    _emit_relay_event(run_id, "error", "silence", "harness did not answer")
+    return {
+        "exit": exit_code,
+        "dry_run": True,
+        "run_id": run_id,
+        "kind": "error",
+        "actor": "grokbot",
+        "claimed_by": "grokbot",
+        "silence": "harness did not answer",
+    }
+
+
+def _dispatch_row(run_id: str, dry_run: bool) -> dict:
+    """Claim a Ready [Grok] row and dry-run it once. dry_run false is refused.
+
+    KILL writes one block and does not spawn. A packet that is not on the GO
+    ledger is refused before the claim, same as router_dispatch. A harness
+    that does not answer is reported once and is not retried.
+    """
+    if dry_run is not True:
+        raise ToolError("refused")
+    state = _require_scratch_state()
+    if _kill_path(state).exists():
+        _emit_relay_event(run_id, "block", "KILLED", "halt file")
+        raise ToolError("refused")
+    row = _row_for_run(run_id)
+    _ready_grok(row)
+    stamped = dict(row)
+    stamped["Run"] = run_id
+    stamped["Run ID"] = run_id
+    path = _packet_path(run_id)
+    _packet_mod().build_packet(stamped, str(path))
+    ledger = _ledger_path()
+    runs = _runs_path()
+    if not ledger.is_file() or not runs.is_file() or not _on_go_ledger(path, ledger):
+        raise ToolError("refused")
+    _claim_scoreboard(row)
+    _emit_relay_event(run_id, "claim", "ok", "dispatch_row claim")
+    before = _event_sizes(state)
+    command = _dispatch_command(path, ledger, runs, True, state, actor="grokbot")
+    try:
+        proc = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=DISPATCH_TIMEOUT + 15,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return _silence_body(run_id, None)
+    except OSError:
+        return _silence_body(run_id, None)
+    fresh = [
+        item for item in _new_events(state, before)
+        if str(item.get("run_id") or "") == run_id
+        and str(item.get("actor") or "") == "grokbot"
+        and item.get("kind") in ("dispatch", "block", "done", "error")
+    ]
+    if not fresh:
+        return _silence_body(run_id, proc.returncode)
+    events = _run_events(run_id)
+    _note_once(run_id, events, row)
+    last = fresh[-1]
+    return {
+        "exit": proc.returncode,
+        "dry_run": True,
+        "run_id": run_id,
+        "kind": str(last.get("kind") or ""),
+        "actor": "grokbot",
+        "claimed_by": "grokbot",
+    }
+
+
+def _job_status(run_id: str) -> dict:
+    """Status, Last update, and this run's events. One grokbot note on done or block."""
+    row = _row_for_run(run_id)
+    events = _run_events(run_id)
+    noted = _note_once(run_id, events, row)
+    if not noted and os.environ.get("DISPATCH_STATE", "").strip():
+        _emit_relay_event(run_id, "status", "ok", "job_status")
+    body = {
+        "run_id": run_id,
+        "status": str(row.get("Status") or ""),
+        "last_update": str(row.get("Last update") or ""),
+        "events": events,
+    }
+    if any(item.get("summary") == "harness did not answer" for item in events):
+        body["silence"] = "harness did not answer"
+    if noted:
+        body["note"] = "grokbot"
+    return body
+
+
+@mcp.tool(structured_output=False)
+def dispatch_row(run_id: str, dry_run: bool = True) -> str:
+    """Dry-run one Ready [Grok] row through the router. Actor is grokbot. dry_run true is the only mode."""
+    def run():
+        chosen = check_dispatch_run_id(run_id)
+        flag = check_dry_run(dry_run)
+        return json.dumps(_dispatch_row(chosen, flag))
+    return _guard("dispatch_row", {"run_id": run_id, "dry_run": dry_run}, run)
+
+
+@mcp.tool(structured_output=False)
+def job_status(run_id: str) -> str:
+    """Scoreboard Status and Last update, plus ledger events for that run.
+
+    On done or block, one Notes for Duet entry is written, From grokbot.
+    A harness that did not answer is reported and is not retried.
+    """
+    def run():
+        chosen = check_dispatch_run_id(run_id)
+        return json.dumps(_job_status(chosen))
+    return _guard("job_status", {"run_id": run_id}, run)
 
 
 def _events_mod():

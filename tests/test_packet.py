@@ -1,8 +1,8 @@
 """Packet markdown from a scoreboard row. Stdlib unittest. Synthetic rows only.
 
-build_packet writes the file and does not run live.py. packet_run returns the Run
-token and ignores the live.py line. A fake token in the row stays out of the text
-and the command.
+build_packet writes the file and does not run live.py. The body has no interpreter
+line. packet_run returns the Run token and ignores a live.py line if one is added.
+A fake token in the row stays out of the text. A missing run id is run- plus 16 hex.
 """
 import ast, os, shutil, sys, tempfile, unittest
 sys.dont_write_bytecode = True
@@ -52,13 +52,14 @@ class PacketBuild(unittest.TestCase):
         self.assertEqual(saved, out["text"])
         self.assertEqual(out["run"], "run-syn-1")
         self.assertEqual(out["path"], self.path)
-        self.assertEqual(out["command"], "python3 live.py %s --run run-syn-1" % self.path)
+        self.assertNotIn("command", out)
+        self.assertNotIn("live.py", out["text"])
         work = packet.work_in()
-        self.assertEqual(out["text"], "Objective: Sketch the packet writer\nRepo: DensitySystems/densityrouter\nRun: run-syn-1\nWork in: %s\n%s\n" % (work, out["command"]))
+        self.assertEqual(out["text"], "Objective: Sketch the packet writer\nRepo: DensitySystems/densityrouter\nRun: run-syn-1\nWork in: %s\n" % work)
         self.assertEqual(D.packet_run(out["text"]), "run-syn-1")
         self.assertEqual(D.packet_run(saved), out["run"])
         self.assertNotEqual(D.packet_run(out["text"]), "other-token")
-        poisoned = out["text"].replace("--run run-syn-1", "--run other-token")
+        poisoned = out["text"] + "python3 live.py %s --run other-token\n" % self.path
         self.assertEqual(D.packet_run(poisoned), "run-syn-1")
         self.assertIsNone(D.packet_run("Objective: use Run: hidden and Harness: cursor.\n"))
         self.assertEqual(D.packet_run("1. **Run:** abc\n"), "abc")
@@ -82,19 +83,19 @@ class PacketBuild(unittest.TestCase):
         out = packet.build_packet(_row(**{"Run ID": "run-from-id"}), self.path)
         self.assertEqual(out["run"], "run-from-id")
         self.assertEqual(D.packet_run(out["text"]), "run-from-id")
-        self.assertIn("--run run-from-id", out["command"])
+        self.assertIn("Run: run-from-id\n", out["text"])
+        self.assertNotIn("live.py", out["text"])
 
     def test_fake_token_is_absent_from_packet_and_command(self):
         packet._read_env_token = lambda path=None: FILE_SECRET
         task = "ship %s now %s and %s" % (FAKE, BEARER, FILE_SECRET)
         out = packet.build_packet(_row(Task=task, Repo="org/%s" % FAKE, Run="run-clean"), self.path)
-        blob = out["text"] + "\n" + out["command"]
+        blob = out["text"]
         self.assertNotIn(FAKE, blob)
         self.assertNotIn("ntn_", blob)
         self.assertNotIn("Bearer", blob)
         self.assertNotIn("super-secret-value", blob)
         self.assertNotIn(FILE_SECRET, blob)
-        self.assertNotIn(FILE_SECRET, out["command"])
         self.assertIn("Objective:", out["text"])
         self.assertEqual(out["run"], "run-clean")
         self.assertEqual(D.packet_run(out["text"]), "run-clean")
@@ -131,6 +132,14 @@ class PacketBuild(unittest.TestCase):
         self.assertNotIn("ntn_", saved)
         self.assertNotIn(FILE_SECRET, saved)
         self.assertNotIn("super-secret-value", saved)
+        self.assertNotIn("live.py", saved)
+
+    def test_missing_run_mints_run_plus_16_hex(self):
+        out = packet.build_packet(_row(), self.path)
+        self.assertRegex(out["run"], r"^run-[0-9a-f]{16}$")
+        self.assertIn("Run: %s\n" % out["run"], out["text"])
+        self.assertEqual(D.packet_run(out["text"]), out["run"])
+        self.assertNotIn("live.py", out["text"])
 
 
 if __name__ == "__main__":

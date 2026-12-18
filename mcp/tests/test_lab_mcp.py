@@ -18,6 +18,8 @@ OTHER_ID = "ask_" + ("b" * 32)
 REAL_ROUTER = Path.home() / "agentic/projects/densityrouter-ws0"
 REAL_STATE = REAL_ROUTER / "state"
 EIGHT = [
+    "dispatch_row",
+    "job_status",
     "lab_status",
     "ledger",
     "notes_inbox",
