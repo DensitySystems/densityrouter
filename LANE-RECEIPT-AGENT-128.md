@@ -88,7 +88,7 @@ Local branch `agent-128-standup` only. Not pushed.
 - Federalist Patriot implementation: `63eeed7abf4a9b0fbf9cbee6a379086160eddd53`
 - Federalist Patriot receipt: `e42a6fd6e4e1d70ccbf904c2ad57520534dd8c22`
 - Merge: `d47963bd5d618e86875b0e454792d8241bde7d4a`
-- This receipt is the commit on top of that merge.
+- Receipt: `932b1b64d1320a2c743df08e05a95e9be6f99dae`
 
 `densityrouter-ws0` `main` was not moved.
 
