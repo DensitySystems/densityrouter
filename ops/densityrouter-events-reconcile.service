@@ -1,0 +1,13 @@
+[Unit]
+Description=Reconcile one closed densityrouter event day
+After=densityrouter-events-publish.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/var/home/densify/agentic/projects/densityrouter-ws0
+Environment=DENSITYROUTER_CONFIG=/var/home/densify/agentic/projects/densityrouter-ws0/densityrouter.config.example
+Environment=DENSITYROUTER_EVENTS_SOURCE=/var/home/densify/agentic/projects/densityrouter-ws0/state/events
+Environment=DENSITYROUTER_EVENTS_REPO=/var/home/densify/agentic/projects/workflow-records
+Environment=DISPATCH_STATE=/var/home/densify/agentic/projects/densityrouter-ws0/state
+EnvironmentFile=/var/home/densify/agentic/jobs/recollect-sync/recollect/.local/notion-sync/.env
+ExecStart=/usr/bin/python3 /var/home/densify/agentic/projects/densityrouter-ws0/ops/reconcile_ledger.py

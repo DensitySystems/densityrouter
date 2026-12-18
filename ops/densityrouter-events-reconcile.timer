@@ -1,0 +1,9 @@
+[Unit]
+Description=Nightly densityrouter ledger reconcile
+
+[Timer]
+OnCalendar=*-*-* 00:50:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
